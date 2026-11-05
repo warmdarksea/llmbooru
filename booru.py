@@ -4,7 +4,7 @@
     booru.py --db out/results.db [--port 8800] [--thumbs DIR]
 
 Stdlib http.server plus Pillow for thumbnails, no framework and no network
-assets -- it reads the db written by db_import.py and nothing else. Files
+assets -- it reads the db written by store.py and nothing else. Files
 are only ever served by image id out of image_paths, never by a path from
 the request.
 
