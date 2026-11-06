@@ -33,11 +33,24 @@ FIELD_ORDER = [
     "subject",
     "emotion",
     "rating",
+    "verdict",
+    "hazard",
     "dimensionality",
     "source",
 ]
 # which filter words map onto a field lookup: `rating:safe`, `tag:solo`
-VALUE_FILTERS = {"rating", "tag", "subject", "source", "emotion", "dimensionality"}
+VALUE_FILTERS = {"rating", "tag", "subject", "source", "emotion",
+                 "dimensionality", "hazard", "verdict"}
+LINKED_FIELDS = ("tag", "source", "subject", "rating", "dimensionality",
+                 "hazard", "verdict")
+# how the values of one field are ordered on an image page. Always within
+# the field (the page is grouped by it); the clicked column decides the
+# rest. Fixed fragments, picked by key -- never built from the request.
+SORTS = {
+    "conf": "COALESCE(a.confidence, -1) DESC, a.value COLLATE NOCASE, p.model",
+    "value": "a.value COLLATE NOCASE, COALESCE(a.confidence, -1) DESC, p.model",
+    "model": "p.model, COALESCE(a.confidence, -1) DESC, a.value COLLATE NOCASE",
+}
 
 CSS = """
 :root {
@@ -88,6 +101,8 @@ th, td { text-align: left; padding: 5px 9px; border-bottom: 1px solid var(--line
   vertical-align: top; font-size: 14px; }
 th { color: var(--dim); font-weight: 600; font-size: 12px;
   text-transform: uppercase; letter-spacing: .05em; }
+th a { color: inherit; text-decoration: none; }
+th.on, th.on a { color: var(--accent); }
 .badge { display: inline-block; padding: 1px 7px; border-radius: 5px;
   background: var(--chip); font-size: 11.5px; font-family: ui-monospace, monospace; }
 .conf { display: inline-block; width: 44px; height: 6px; border-radius: 3px;
@@ -140,7 +155,7 @@ def page(title, body, q=""):
   <span class="brand"><a href="/">llm-booru</a></span>
   <form action="/" method="get">
     <input type="search" name="q" value="{e(q)}"
-      placeholder="search every value: marisa, rating:safe, model:pixai, &quot;trying hard&quot;">
+      placeholder="marisa &middot; rating:safe &middot; model:pixai tag:marisa &middot; &quot;trying hard&quot;">
     <button type="submit">search</button>
   </form>
   <span class="muted"><a href="/stats">stats</a></span>
@@ -243,22 +258,37 @@ class Store:
                     where.append("a.value LIKE ?")
                     args.append(f"%{word}%")
 
-        for model in filters.get("model", []):
-            where.append("p.model = ?")
-            args.append(model)
+        # several models mean any of them: AND-ing p.model against two
+        # values asks one row to come from both, which nothing satisfies.
+        models = filters.get("model", [])
+        if models:
+            where.append("p.model IN (%s)" % ",".join("?" * len(models)))
+            args += models
         for field in filters.get("field", []):
             where.append("a.field = ?")
             args.append(field)
 
-        # value filters constrain the image, not the matched row
+        # value filters constrain the image, not the matched row -- but a
+        # query that also names a model is asking about *that model's*
+        # rows: `model:pixai tag:marisa` is "what did pixai tag marisa",
+        # while `tag:marisa` on its own stays "every image with the tag,
+        # whoever said so".
         img_where, img_args = [], []
-        for name in VALUE_FILTERS:
+        for name in sorted(VALUE_FILTERS):
             for val in filters.get(name, []):
-                img_where.append(
-                    "EXISTS (SELECT 1 FROM annotations x WHERE x.image_id = i.id "
-                    "AND x.field = ? AND x.value = ? COLLATE NOCASE)"
-                )
-                img_args += [name, val]
+                sql = ["SELECT 1 FROM annotations x"]
+                sub_args = []
+                if models:
+                    sql.append("JOIN provenances q ON q.id = x.provenance_id")
+                sql.append("WHERE x.image_id = i.id AND x.field = ? "
+                           "AND x.value = ? COLLATE NOCASE")
+                sub_args += [name, val]
+                if models:
+                    sql.append("AND q.model IN (%s)"
+                               % ",".join("?" * len(models)))
+                    sub_args += models
+                img_where.append("EXISTS (%s)" % " ".join(sql))
+                img_args += sub_args
 
         # left join throughout: with no conditions this lists every image
         # (including one whose only story is a failure), and a condition on
@@ -357,6 +387,41 @@ def render_cards(store, con, rows):
     return "".join(out)
 
 
+def sort_header(image_id, key, label, current):
+    """A clickable column head: the same page, ordered by that column."""
+    mark = " \u25be" if key == current else ""
+    cls = ' class="on"' if key == current else ""
+    return (f'<th{cls}><a href="/image/{image_id}?sort={key}">'
+            f'{e(label)}{mark}</a></th>')
+
+
+def verdict_detail(blob):
+    """llama-guard's raw answer, its token probabilities and the context it
+    was given -- all three live in the rating row's detail."""
+    try:
+        d = json.loads(blob) or {}
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(d, dict):
+        return ""
+    bits = []
+    if d.get("raw"):
+        bits.append(f'<p class="mono">{e(str(d["raw"]).strip())}</p>')
+    probs = d.get("logprobs")
+    if isinstance(probs, dict):
+        shown = ", ".join(f"p({k})={v:.3f}" for k, v in sorted(probs.items())
+                          if isinstance(v, (int, float)))
+        if shown:
+            bits.append(f'<p class="mono">{e(shown)}</p>')
+    if d.get("context"):
+        bits.append('<pre class="mono" style="white-space:pre-wrap">'
+                    f'{e(str(d["context"]))}</pre>')
+    if not bits:
+        return ""
+    return ("<details><summary>what it judged</summary>"
+            + "".join(bits) + "</details>")
+
+
 def render_sidebar(con):
     out = ['<div class="side">']
     for title, field, limit in [
@@ -419,7 +484,8 @@ def render_index(store, qs, page_no):
     return page("llm-booru", "".join(body), qs)
 
 
-def render_image(store, image_id):
+def render_image(store, image_id, sort="conf"):
+    order = SORTS.get(sort) or SORTS["conf"]
     with store.conn() as con:
         img = con.execute("SELECT * FROM images WHERE id = ?", (image_id,)).fetchone()
         if not img:
@@ -429,9 +495,16 @@ def render_image(store, image_id):
             "SELECT a.field, a.key, a.value, a.confidence, a.detail, p.model, "
             "       p.id AS pid FROM annotations a "
             "JOIN provenances p ON p.id = a.provenance_id WHERE a.image_id = ? "
-            "ORDER BY a.field, COALESCE(a.confidence, -1) DESC, p.model",
+            # a model that scored a value at zero said "not this"; it is
+            # not an answer worth a row of the page. A NULL confidence is
+            # different -- the model never offered a number -- and stays.
+            "AND (a.confidence IS NULL OR a.confidence > 0) "
+            f"ORDER BY a.field, {order}",
             (image_id,),
         ).fetchall()
+        zeros = con.execute(
+            "SELECT COUNT(*) FROM annotations WHERE image_id = ? "
+            "AND confidence = 0", (image_id,)).fetchone()[0]
         fails = con.execute(
             "SELECT p.model, f.error FROM failures f "
             "JOIN provenances p ON p.id = f.provenance_id WHERE f.image_id = ?",
@@ -485,13 +558,18 @@ def render_image(store, image_id):
         if not rs:
             continue
         right.append(f"<h2>{e(field)} <span class='muted'>({len(rs)})</span></h2>")
-        right.append("<table><tr><th>value</th><th>conf</th><th>model</th></tr>")
+        right.append("<table><tr>%s</tr>" % "".join(
+            sort_header(image_id, key, label, sort)
+            for key, label in (("value", "value"), ("conf", "conf"),
+                               ("model", "model"))))
         for r in rs:
-            if field in ("tag", "source", "subject", "rating", "dimensionality"):
+            if field in LINKED_FIELDS:
                 href = f'/value/{field}/{urllib.parse.quote(r["value"], safe="")}'
                 val = f'<a href="{href}">{e(r["value"])}</a>'
             else:
                 val = f'<span class="prose">{e(r["value"])}</span>'
+            if field == "verdict" and r["detail"]:
+                val += verdict_detail(r["detail"])
             if r["key"]:
                 val = f'<span class="muted">{e(r["key"])}:</span> {val}'
             right.append(
@@ -500,6 +578,9 @@ def render_image(store, image_id):
                 f"{e(r['model'])}</a></td></tr>"
             )
         right.append("</table>")
+    if zeros:
+        right.append(f'<p class="muted">{zeros} value(s) scored 0 and are '
+                     f'not shown.</p>')
     if fails:
         right.append("<h2>failures</h2><table>")
         for f in fails:
@@ -744,7 +825,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] == "stats":
                 return self.send_html(render_stats(self.store))
             if parts[0] == "image" and len(parts) == 2:
-                html_text = render_image(self.store, int(parts[1]))
+                sort = (args.get("sort") or ["conf"])[0]
+                html_text = render_image(self.store, int(parts[1]), sort)
                 return self.send_html(html_text or page("404", "<h1>no such image</h1>"),
                                       200 if html_text else 404)
             if parts[0] == "provenance" and len(parts) == 2:
