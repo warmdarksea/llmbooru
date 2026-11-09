@@ -258,7 +258,8 @@ func (s *Store) Search(qs string, pageNo int) ([]Row, bool, int64, error) {
 	if text != "" {
 		if s.fts {
 			if expr := ftsExpr(text); expr != "" {
-				where = append(where, "a.id IN (SELECT rowid FROM annotations_fts "+
+				// the index is of values (vals): the rows that have one
+				where = append(where, "a.val_id IN (SELECT rowid FROM annotations_fts "+
 					"WHERE annotations_fts MATCH ?)")
 				args = append(args, expr)
 			}
@@ -316,7 +317,7 @@ func (s *Store) Search(qs string, pageNo int) ([]Row, bool, int64, error) {
 	q := []string{
 		"SELECT i.id, i.sha256, i.width, i.height,",
 		"  (SELECT COUNT(*) FROM " + visible + " y WHERE y.image_id = i.id) AS n_ann,",
-		"  COUNT(a.id) AS hits, MAX(COALESCE(a.confidence, 0)) AS best",
+		"  COUNT(a.val_id) AS hits, MAX(COALESCE(a.confidence, 0)) AS best",
 		"FROM images i",
 		"LEFT JOIN " + visible + " a ON a.image_id = i.id",
 		"LEFT JOIN provenances p ON p.id = a.provenance_id",

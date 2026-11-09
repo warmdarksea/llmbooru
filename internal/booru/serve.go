@@ -26,6 +26,7 @@ import (
 
 	"slopbooru/internal/cli"
 	"slopbooru/internal/index"
+	"slopbooru/internal/store"
 )
 
 var logf, die = cli.Logf, cli.Die
@@ -77,6 +78,9 @@ func Main(args []string) {
 	}
 	if _, err := os.Stat(dbPath); err != nil {
 		die("no such db: %s", *db)
+	}
+	if old, err := store.Outdated(dbPath); err == nil && old {
+		die("%s: %v", *db, store.ErrOutdated)
 	}
 	editMode = *edit
 	store, err := OpenStore(dbPath, *edit)

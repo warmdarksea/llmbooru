@@ -1,10 +1,11 @@
 // Package store writes the recognition store (schema.sql): content-
 // addressed images, provenances with their nix closures, and one
-// annotation row per value a model said. The booru reads it.
+// annotation per value a model said (interned: vals and said). The booru
+// reads it.
 //
-// A port of src/py-pipeline/store.py. schema.sql and schema_fts.sql are
-// copies of src/py-pipeline's (go:embed can't reach outside the module);
-// change them together.
+// It began as a port of llm-qwen's store.py; the schema has since moved
+// on (interned values, hashes as bytes): Open refuses a db in the old
+// layout. test/fixture/schema*.sql are copies: change them together.
 package store
 
 import (
@@ -36,6 +37,7 @@ type Store struct {
 	DB    *sql.DB
 	FTS   bool
 	provs map[string]int64 // provenance identity -> id
+	vals  map[string]int64 // field \x00 key \x00 value -> vals.id
 }
 
 // Open creates or opens a store, applying the schema (idempotent).
@@ -56,11 +58,18 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	first := n == 0
+	if old, err := outdated(db); err != nil || old {
+		db.Close()
+		if err == nil {
+			err = ErrOutdated
+		}
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{DB: db, provs: map[string]int64{}}
+	s := &Store{DB: db, provs: map[string]int64{}, vals: map[string]int64{}}
 	if _, err := db.Exec(schemaFTS); err == nil {
 		s.FTS = true
 		if first {
@@ -173,12 +182,12 @@ func nullable[T comparable](v T) any {
 
 func (s *Store) imageID(tx *sql.Tx, im Image) (int64, error) {
 	var id int64
-	err := tx.QueryRow("SELECT id FROM images WHERE sha256 = ?", im.SHA256).Scan(&id)
+	err := tx.QueryRow("SELECT id FROM images WHERE hash = unhex(?)", im.SHA256).Scan(&id)
 	if err == sql.ErrNoRows && im.Path == "" && im.Bytes == 0 {
 		return 0, fmt.Errorf("picture %s: not in the store and not on disk", im.SHA256)
 	}
 	if err == sql.ErrNoRows {
-		r, err := tx.Exec("INSERT INTO images(sha256, bytes, mime, width, height) VALUES (?, ?, ?, ?, ?)",
+		r, err := tx.Exec("INSERT INTO images(hash, bytes, mime, width, height) VALUES (unhex(?), ?, ?, ?, ?)",
 			im.SHA256, im.Bytes, nullable(im.Mime), nullable(im.Width), nullable(im.Height))
 		if err != nil {
 			return 0, err
@@ -205,7 +214,7 @@ func (s *Store) Write(im Image, prov Provenance, kind string, c model.Contributi
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer s.rollback(tx)
 	iid, err := s.imageID(tx, im)
 	if err != nil {
 		return 0, err
@@ -232,35 +241,101 @@ func (s *Store) Write(im Image, prov Provenance, kind string, c model.Contributi
 	// model, mode and params, across engine builds and closures: the
 	// engine isn't part of the question (nor of the cache key), so an
 	// answer from a rebuilt engine supersedes the old one too.
+	rows := RowsFor(c.Fields, c.Detail, kind)
+	if err := s.replaceRows(tx, iid, pid, prov, rows, c.Success && c.Error == ""); err != nil {
+		return 0, err
+	}
+	return len(rows), tx.Commit()
+}
+
+// WriteRows writes rows that need no flattening (a dataset's tags) as
+// prov's whole answer for the image, replacing its earlier rows like Write.
+func (s *Store) WriteRows(im Image, prov Provenance, rows []Row) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer s.rollback(tx)
+	iid, err := s.imageID(tx, im)
+	if err != nil {
+		return err
+	}
+	pid, err := s.provenanceID(tx, prov)
+	if err != nil {
+		return err
+	}
+	if err := s.replaceRows(tx, iid, pid, prov, rows, true); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// replaceRows: the rows are the whole current answer to prov's question
+// for the image (see Write); ok clears an earlier failure.
+func (s *Store) replaceRows(tx *sql.Tx, iid, pid int64, prov Provenance, rows []Row, ok bool) error {
 	same := "SELECT id FROM provenances WHERE model = ? AND mode = ? AND params = ?"
 	params := pyjson.Dumps(prov.Params, 0, true)
 	if prov.Params == nil {
 		params = "{}"
 	}
-	if _, err := tx.Exec("DELETE FROM annotations WHERE image_id = ? AND provenance_id IN ("+same+")",
+	if _, err := tx.Exec("DELETE FROM said WHERE image_id = ? AND provenance_id IN ("+same+")",
 		iid, prov.Model, prov.Mode, params); err != nil {
-		return 0, err
+		return err
 	}
-	if c.Success && c.Error == "" {
+	if ok {
 		if _, err := tx.Exec("DELETE FROM failures WHERE image_id = ? AND provenance_id IN ("+same+")",
 			iid, prov.Model, prov.Mode, params); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	rows := RowsFor(c.Fields, c.Detail, kind)
 	for _, r := range rows {
 		var det any
 		if r.Detail != nil {
 			det = pyjson.Dumps(r.Detail, 0, true)
 		}
-		if _, err := tx.Exec("INSERT INTO annotations(image_id, provenance_id, field, key, value, confidence, detail) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(image_id, provenance_id, field, key, value) "+
+		vid, err := s.valID(tx, r.Field, r.Key, r.Value)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO said(image_id, val_id, provenance_id, confidence, detail) "+
+			"VALUES (?, ?, ?, ?, ?) ON CONFLICT(image_id, val_id, provenance_id) "+
 			"DO UPDATE SET confidence = excluded.confidence, detail = excluded.detail",
-			iid, pid, r.Field, r.Key, r.Value, r.Confidence, det); err != nil {
-			return 0, err
+			iid, vid, pid, r.Confidence, det); err != nil {
+			return err
 		}
 	}
-	return len(rows), tx.Commit()
+	return nil
+}
+
+// rollback ends a transaction that did not commit. Ids cached during it
+// (values, provenances) may name rows it never wrote: forget them all.
+func (s *Store) rollback(tx *sql.Tx) {
+	if tx.Rollback() == nil {
+		s.vals, s.provs = map[string]int64{}, map[string]int64{}
+	}
+}
+
+// valID interns (field, key, value): its vals.id, made if new. The cache
+// holds only committed ids or ids from this transaction, which a rollback
+// would leave dangling, so a failed write clears it (see Write).
+func (s *Store) valID(tx *sql.Tx, field, key, value string) (int64, error) {
+	k := field + "\x00" + key + "\x00" + value
+	if id, ok := s.vals[k]; ok {
+		return id, nil
+	}
+	var id int64
+	err := tx.QueryRow("SELECT id FROM vals WHERE field = ? AND key = ? AND value = ?", field, key, value).Scan(&id)
+	if err == sql.ErrNoRows {
+		var r sql.Result
+		if r, err = tx.Exec("INSERT INTO vals(field, key, value) VALUES (?, ?, ?)", field, key, value); err == nil {
+			id, err = r.LastInsertId()
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	s.vals[k] = id
+	return id, nil
 }
 
 // ---- flattening (store.py rows_for) ----------------------------------------
@@ -273,8 +348,9 @@ var scalarFields = []string{"description", "text", "rating", "verdict", "dimensi
 // Row is one annotation.
 type Row struct {
 	Field, Key, Value string
-	Confidence        any // float64 or nil
-	Detail            any // json-able or nil
+	Confidence        any   // float64 or nil
+	Detail            any   // json-able or nil
+	ValID             int64 // Shard only: the value's id, for a dataset that numbers its values itself (0: interned)
 }
 
 // clamp is float(x) clamped to [0, 1], nil where python's float() raises.
@@ -401,7 +477,7 @@ func RowsFor(fields, detail map[string]any, kind string) []Row {
 		if conf == nil { // python: emit(..., conf=None) looks it up
 			conf = confidenceFor(field, v, fields, detail)
 		}
-		out = append(out, Row{field, key, v, conf, det})
+		out = append(out, Row{Field: field, Key: key, Value: v, Confidence: conf, Detail: det})
 	}
 
 	for _, name := range scalarFields {

@@ -26,6 +26,7 @@ in this repository said about them.</sub>
 - [What's on the site](#whats-on-the-site)
 - [Editing by hand](#editing-by-hand)
 - [Classifying](#classifying)
+- [Tags from Danbooru and Hydrus](#tags-from-danbooru-and-hydrus)
 - [The fleet](#the-fleet)
 - [Building](#building)
 - [Tests](#tests)
@@ -279,6 +280,54 @@ model's whole entry in the config. So:
 
 A model that reads another model's answer, like the safety model reading
 a description, is asked after that model.
+
+## Tags from Danbooru and Hydrus
+
+People have already tagged many pictures. Two big sets of those tags can
+go into your database beside the models' answers:
+
+- **Danbooru's metadata dump** (`danbooru2026-metadata.json`): about 10
+  million posts. Danbooru knows a picture by its **md5**.
+- **Hydrus's public tag repository (PTR)**, as a Hydrus client database
+  (the "quicksync" download, extracted): billions of tags on 185 million
+  files. Hydrus knows a picture by its **sha256**.
+
+First convert each set once, into a slopbooru database of its own:
+
+```
+slopbooru danbooru2026_to_db --json danbooru2026-metadata.json --out danbooru2026/
+slopbooru hydrus_to_db --hydrus hydrus/db --out hydrus-ptr/
+```
+
+Then copy what they say about your pictures into yours, as often as you
+like:
+
+```
+slopbooru merge_db [--images PICTURES_DIR] results.db danbooru2026/ hydrus-ptr/
+```
+
+- The converters use every core: each writes its own part of the set to
+  its own file (`shard-NN-of-MM.db`) at the same time.
+- **Stop them any time.** Run the same command again and each part goes
+  on after its last saved batch. Use the same `--jobs` (by default, the
+  number of cores) when you resume.
+- Every tag is a row at confidence 1.0, with the set's own provenance
+  (`danbooru2026`, `hydrus-ptr`): Danbooru's general tags are `tag`, its
+  characters `subject`, its copyrights `source`, its artists `artist`, its
+  meta tags `meta`, its rating `rating`, and the post id `post`. Hydrus's
+  namespaces map the same way (`character:` to `subject`, `series:` to
+  `source`, `creator:` to `artist`); other namespaces stay in the tag
+  (`person:...`). Hydrus tags are as Hydrus shows them: renamed by their
+  siblings, with their parents added, and with spaces as underscores.
+- `merge_db` matches by sha256, and by md5 for Danbooru. It works out a
+  picture's md5 from its file once (from the path the database recorded,
+  or under `--images`) and keeps it. Merging again replaces what the last
+  merge copied, so it brings in what changed.
+- A converted set is for merging. `--browse-indexes` also builds what the
+  booru needs to browse it, at the cost of tens of GB for the PTR.
+
+Sizes and times on one 12th-gen desktop (20 threads): the PTR converts at
+about 650,000 tags a second, about 1.5 hours.
 
 ## The fleet
 

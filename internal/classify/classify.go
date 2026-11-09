@@ -497,7 +497,7 @@ func (c *classifier) contextFor(n *needsConf, imageSHA string) (string, error) {
 	var v string
 	err := c.st.DB.QueryRow(`SELECT a.value FROM annotations a
 		JOIN provenances p ON p.id = a.provenance_id JOIN images i ON i.id = a.image_id
-		WHERE p.model = ? AND a.field = ? AND i.sha256 = ?
+		WHERE p.model = ? AND a.field = ? AND i.hash = unhex(?)
 		ORDER BY a.confidence IS NULL, a.confidence DESC, length(a.value) DESC, a.value LIMIT 1`,
 		n.Model, n.Field, imageSHA).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {

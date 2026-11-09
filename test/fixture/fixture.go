@@ -249,7 +249,7 @@ func (fx *Fixture) write(path string, fts bool) error {
 		if i%13 == 7 {
 			mime = nil
 		}
-		id := ex("INSERT INTO images(sha256, bytes, mime, width, height, first_seen) VALUES (?, ?, ?, ?, ?, '2026-11-01')",
+		id := ex("INSERT INTO images(hash, bytes, mime, width, height, first_seen) VALUES (unhex(?), ?, ?, ?, ?, '2026-11-01')",
 			f.Sha, len(f.Data)*1000+i, mime, w, h)
 		ex("INSERT INTO image_paths(image_id, path, last_seen) VALUES (?, ?, '2026-11-01')", id, Recorded+f.Name)
 		ids = append(ids, id)
@@ -259,12 +259,12 @@ func (fx *Fixture) write(path string, fts bool) error {
 	// from an older run
 	ex("INSERT INTO image_paths(image_id, path, last_seen) VALUES (?, ?, '2026-11-02')", byName[fx.Files[0].Name], Recorded+fx.Dup)
 	ex("INSERT INTO image_paths(image_id, path, last_seen) VALUES (?, ?, '2026-10-01')", byName[fx.Files[0].Name], "/mnt/old/pic00.png")
-	missing := ex("INSERT INTO images(sha256, bytes, mime, width, height) VALUES (?, 1234567, 'image/png', 1, 1)",
+	missing := ex("INSERT INTO images(hash, bytes, mime, width, height) VALUES (unhex(?), 1234567, 'image/png', 1, 1)",
 		strings.Repeat("ab", 32))
 	ex("INSERT INTO image_paths(image_id, path) VALUES (?, ?)", missing, Recorded+fx.Missing)
 	ids = append(ids, missing)
 	// an image with no path at all and no annotations: named by its hash
-	ex("INSERT INTO images(sha256, bytes) VALUES (?, 1)", strings.Repeat("cd", 32))
+	ex("INSERT INTO images(hash, bytes) VALUES (unhex(?), 1)", strings.Repeat("cd", 32))
 
 	for i, id := range ids {
 		if i == len(ids)-1 {

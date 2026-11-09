@@ -105,8 +105,7 @@ func (s *Store) AddValue(imageID int64, field, key, value string) error {
 		return err
 	}
 	if _, err := tx.Exec("INSERT INTO annotations(image_id, provenance_id, field, key, value, confidence) "+
-		"VALUES (?, ?, ?, ?, ?, 1.0) ON CONFLICT(image_id, provenance_id, field, key, value) "+
-		"DO UPDATE SET confidence = 1.0", imageID, pid, field, key, value); err != nil {
+		"VALUES (?, ?, ?, ?, ?, 1.0)", imageID, pid, field, key, value); err != nil { // the view's trigger upserts
 		return err
 	}
 	return tx.Commit()
@@ -135,8 +134,7 @@ func (s *Store) RemoveValue(imageID int64, field, key, value string) error {
 	}
 	if others > 0 {
 		if _, err := tx.Exec("INSERT INTO annotations(image_id, provenance_id, field, key, value, confidence) "+
-			"VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(image_id, provenance_id, field, key, value) "+
-			"DO UPDATE SET confidence = 0", imageID, pid, field, key, value); err != nil {
+			"VALUES (?, ?, ?, ?, ?, 0)", imageID, pid, field, key, value); err != nil { // the view's trigger upserts
 			return err
 		}
 	}
@@ -175,12 +173,12 @@ func (s *Store) AddImage(path, sha string, size int64, format string, w, h int) 
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("INSERT INTO images(sha256, bytes, mime, width, height) VALUES (?, ?, ?, ?, ?) "+
-		"ON CONFLICT(sha256) DO NOTHING", sha, size, imageMimes[format], w, h); err != nil {
+	if _, err := tx.Exec("INSERT INTO images(hash, bytes, mime, width, height) VALUES (unhex(?), ?, ?, ?, ?) "+
+		"ON CONFLICT(hash) DO NOTHING", sha, size, imageMimes[format], w, h); err != nil {
 		return 0, err
 	}
 	var id int64
-	if err := tx.QueryRow("SELECT id FROM images WHERE sha256 = ?", sha).Scan(&id); err != nil {
+	if err := tx.QueryRow("SELECT id FROM images WHERE hash = unhex(?)", sha).Scan(&id); err != nil {
 		return 0, err
 	}
 	// recorded with '/' separators, like every other path in the db

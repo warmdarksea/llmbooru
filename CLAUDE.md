@@ -67,8 +67,26 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
 ## invariants
 
 - **The schema exists twice here** (`test/fixture/schema*.sql` for the
-  booru's tests, `internal/store/schema*.sql` for the writer) and once more
-  in llm-qwen's `src/py-pipeline/schema*.sql`. Change them together.
+  booru's tests, `internal/store/schema*.sql` for the writer). Change them
+  together. llm-qwen's `src/py-pipeline/schema*.sql` is the old layout now:
+  its Python writer and booru can't read a slopbooru db any more.
+- **The layout is for billions of rows** (the user's call, 2026-11-09,
+  before converting the Hydrus PTR): values are interned (`vals`: each
+  field/key/value once; `said`: integer rows, `WITHOUT ROWID`, clustered by
+  image, ~16 bytes against ~77), and `annotations` is a view with
+  INSTEAD OF triggers so plain SQL still reads and writes it (no `ON
+  CONFLICT` on it: the trigger upserts). Hashes are bytes: `images.hash`
+  (32), `image_md5.md5` (16); `images.sha256` is a VIRTUAL hex column,
+  stored nowhere and indexed nowhere: look up by `hash = unhex(?)`. FTS
+  indexes `vals`, not rows. An old-layout db is refused (`store.Outdated`),
+  not migrated (the user has none worth keeping).
+- `danbooru2026_to_db`, `hydrus_to_db` (`internal/datasets`) write shards
+  (`store.Shard`): one writer per core, each over its own part of the
+  input, each resumable (a batch and its progress mark commit together).
+  Hydrus values keep Hydrus's tag ids as `vals.id` (no string map per
+  shard; `Shard.alias` for two ids that spell one value). `merge_db`
+  (`internal/merge`) copies a picture's rows from any slopbooru db or
+  shard directory, matched by sha256 or md5.
 - classify's own tables (`classify_*`) sit beside the store's in the same
   db; the booru reads none of them. `classify_answers` keeps every answer
   verbatim by (picture, question, context): it is what `--reparse`
