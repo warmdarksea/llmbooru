@@ -94,6 +94,17 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
 - The question is the model's whole config entry (plus the backend url):
   changing any of it asks again, and the store keeps the new rows beside
   the old (provenance = model + mode + params).
+- Except `max_tokens` (the user's rule): an answer that ended by itself
+  (`finish_reason` stop) is kept under the question's key *without*
+  max_tokens and matches any limit; one cut off (`length`) is kept under
+  the full key and matches only its own limit (`questionKeys`). The
+  store's replace rule ignores `params.max_tokens` likewise
+  (`sameQuestion`), so a longer answer supersedes a cut-off one.
+  `classify_answers.finish` holds the reason; `rekey` moved old dbs over.
+- `classify_failures` keeps each still-failing picture's error, finish
+  reason and raw reply (the store's `failures` has only the error). A
+  batch line that never ran (`batch_cancelled`, `batch_expired`) is not a
+  failure: it is asked again.
 - gemma's schema needs `confidence` before `description` (sorted keys):
   in the other order it degenerates into ", " strings (on the card,
   2026-11-08). classify sends schemas with sorted keys regardless.

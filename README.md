@@ -275,6 +275,11 @@ model's whole entry in the config. So:
 - a stopped run picks up where it left off;
 - an edited prompt asks everything again, and stores the new answers
   beside the old ones;
+- `max_tokens` is the exception: an answer the model finished itself
+  counts under any limit, so raising it asks again only the answers that
+  were cut off;
+- a failed answer is kept in `classify_failures`, with the reply and why
+  it ended (`finish = 'length'`: cut off), until an answer replaces it;
 - `--reparse` rebuilds the site's rows from the kept answers without
   asking anyone.
 

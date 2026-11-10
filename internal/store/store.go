@@ -270,13 +270,21 @@ func (s *Store) WriteRows(im Image, prov Provenance, rows []Row) error {
 	return tx.Commit()
 }
 
+// sameQuestion is params with its params.max_tokens taken out: a limit on
+// the answer's length is not a different question (an answer under a
+// bigger limit supersedes one cut off under a smaller).
+const sameQuestion = `(CASE WHEN json_valid(%[1]s) THEN json_remove(%[1]s, '$.params.max_tokens') ELSE %[1]s END)`
+
 // replaceRows: the rows are the whole current answer to prov's question
 // for the image (see Write); ok clears an earlier failure.
 func (s *Store) replaceRows(tx *sql.Tx, iid, pid int64, prov Provenance, rows []Row, ok bool) error {
-	same := "SELECT id FROM provenances WHERE model = ? AND mode = ? AND params = ?"
+	same := "SELECT id FROM provenances WHERE model = ? AND mode = ? AND " + fmt.Sprintf(sameQuestion, "params") + " = ?"
 	params := pyjson.Dumps(prov.Params, 0, true)
 	if prov.Params == nil {
 		params = "{}"
+	}
+	if err := tx.QueryRow("SELECT "+fmt.Sprintf(sameQuestion, "?1"), params).Scan(&params); err != nil {
+		return err
 	}
 	if _, err := tx.Exec("DELETE FROM said WHERE image_id = ? AND provenance_id IN ("+same+")",
 		iid, prov.Model, prov.Mode, params); err != nil {

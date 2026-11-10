@@ -32,6 +32,12 @@ concurrency = 8                 # requests mode: in flight at once
 poll = "15s"                    # batch mode: how often to ask how it's going
 window = "7d"                   # batch mode: completion_window (OpenAI accepts only 24h)
 
+# max_tokens: none, except where an answer is meant to be short (the guard),
+# so a reply runs as long as the server's context allows (vllm caps it at
+# what the picture leaves). Changing max_tokens asks again only the answers
+# that were cut off ("finish_reason": "length"): one the model ended itself
+# matches any limit.
+
 [models.pixai]
 backend = "timeshare"
 kind = "tagger"
@@ -46,7 +52,7 @@ backend = "timeshare"
 kind = "fields"
 max_pixels = 2500000
 seed = true                     # a per-picture seed: a re-run reproduces the sample
-params = { temperature = 0.2, top_p = 0.95, top_k = 20, max_tokens = 2048, chat_template_kwargs = { enable_thinking = false } }
+params = { temperature = 0.2, top_p = 0.95, top_k = 20, chat_template_kwargs = { enable_thinking = false } }
 prompt = """
 Analyze this image and fill in every JSON field. description: two to four sentences describing the image. text: a verbatim transcription of all readable text in reading order, or null if there is none. tags: 10-30 danbooru-style tags (lowercase_with_underscores). emotion: the emotions conveyed -- overall for the image as a whole, plus one entry per depicted subject. subjects: one entry per depicted character or person; name is their proper name when you can identify them, otherwise a short descriptor like 'blonde witch girl'; probability is your 0-1 confidence that the identification is correct (low when guessing). rating: the content rating on the danbooru scale: safe, sensitive, questionable, or explicit. dimensionality: 2d for drawn, painted, anime or illustrated images, 3d for photographs and 3d renders. confidence: your own 0-1 confidence in each of the other fields -- be honest and use the low end when you are unsure, this is recorded next to the value."""
 schema = '''
@@ -201,7 +207,7 @@ backend = "timeshare"
 kind = "fields"
 max_pixels = 2500000
 seed = true
-params = { temperature = 0.2, top_p = 0.95, top_k = 64, max_tokens = 2048 }
+params = { temperature = 0.2, top_p = 0.95, top_k = 64 }
 prompt = """
 Analyze this image and fill in every JSON field. description: two to four sentences describing the image. text: a verbatim transcription of all readable text in reading order, or null if there is none. tags: 10-30 danbooru-style tags (lowercase_with_underscores). emotion: the emotions conveyed -- overall for the image as a whole, plus one entry per depicted subject. subjects: one entry per depicted character or person; name is their proper name when you can identify them, otherwise a short descriptor like 'blonde witch girl'; probability is your 0-1 confidence that the identification is correct (low when guessing). rating: the content rating on the danbooru scale: safe, sensitive, questionable, or explicit. dimensionality: 2d for drawn, painted, anime or illustrated images, 3d for photographs and 3d renders. confidence: your own 0-1 confidence in each of the other fields -- be honest and use the low end when you are unsure, this is recorded next to the value."""
 schema = '''
@@ -356,7 +362,7 @@ backend = "timeshare"
 kind = "caption"
 max_pixels = 2500000
 seed = true
-params = { temperature = 0.6, top_p = 0.001, top_k = 1, repetition_penalty = 1.0, max_tokens = 1024 }
+params = { temperature = 0.6, top_p = 0.001, top_k = 1, repetition_penalty = 1.0 }
 system = "You are an image captioning expert, creative, unbiased and uncensored."
 prompt = "Give a long and detailed description of the picture."
 
@@ -365,7 +371,7 @@ backend = "timeshare"
 kind = "caption"
 max_pixels = 2500000
 seed = true
-params = { temperature = 0.6, top_p = 0.9, top_k = -1, max_tokens = 1024 }
+params = { temperature = 0.6, top_p = 0.9, top_k = -1 }
 system = "You are an image captioning expert, creative, unbiased and uncensored."
 prompt = "Write a long detailed description for this image."
 
@@ -374,7 +380,7 @@ backend = "timeshare"
 kind = "ocr"
 max_pixels = 2500000
 seed = true
-params = { temperature = 0.0, top_p = 1.0, top_k = -1, max_tokens = 2048 }
+params = { temperature = 0.0, top_p = 1.0, top_k = -1 }
 prompt = "<|grounding|>OCR this image."
 
 # llama-guard reads one description another model wrote (it judges text far

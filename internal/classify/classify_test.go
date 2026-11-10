@@ -51,7 +51,8 @@ func (f *fakeAPI) answer(body []byte) (int, []byte) {
 		Messages []struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
-		ResponseFormat any `json:"response_format"`
+		ResponseFormat any  `json:"response_format"`
+		MaxTokens      *int `json:"max_tokens"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return 400, []byte(`{"error":{"message":"bad json"}}`)
@@ -89,6 +90,7 @@ func (f *fakeAPI) answer(body []byte) (int, []byte) {
 	f.mu.Unlock()
 	var content string
 	var logprobs any
+	finish := "stop"
 	switch req.Model {
 	case "tag":
 		content = `{"model":"tag","success":true,"fields":{"tags":["one_tag","two_tag"],"rating":"safe"},` +
@@ -109,13 +111,28 @@ func (f *fakeAPI) answer(body []byte) (int, []byte) {
 			"top_logprobs": []any{map[string]any{"token": "safe", "logprob": -0.01}, map[string]any{"token": "unsafe", "logprob": -4.6}}}}}
 	case "bad":
 		return 500, []byte(`{"error":{"message":"broken"}}`)
+	case "cnl":
+		return statusCancelled, nil
+	case "lim", "limc":
+		// a "token" is a byte: the 100x80 picture's answer is long, the
+		// other's short; cut off at max_tokens like vllm
+		content = `{"description":"short"}`
+		if pic == "100x80" {
+			content = `{"description":"a long description of the picture"}`
+		}
+		if req.Model == "limc" {
+			content = strings.Trim(content, `{}"`)
+		}
+		if req.MaxTokens != nil && len(content) > *req.MaxTokens {
+			content, finish = content[:*req.MaxTokens], "length"
+		}
 	default:
 		return 404, []byte(`{"error":{"message":"no such model"}}`)
 	}
 	out, _ := json.Marshal(map[string]any{"object": "chat.completion", "model": req.Model,
 		"system_fingerprint": "fp-" + req.Model,
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": content},
-			"logprobs": logprobs, "finish_reason": "stop"}}})
+			"logprobs": logprobs, "finish_reason": finish}}})
 	return 200, out
 }
 
@@ -167,6 +184,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status, body := f.answer(line.Body)
 			res, _ := json.Marshal(map[string]any{"custom_id": line.CustomID,
 				"response": map[string]any{"status_code": status, "body": json.RawMessage(body)}})
+			if status == statusCancelled { // as gpu-timeshare reports a line a cancel kept from running
+				res, _ = json.Marshal(map[string]any{"custom_id": line.CustomID,
+					"error": map[string]any{"code": "batch_cancelled", "message": "the batch was cancelled"}})
+			}
 			out.Write(append(res, '\n'))
 		}
 		f.mu.Lock()
@@ -424,6 +445,18 @@ func TestClassifyConfig(t *testing.T) {
 	if c.Models["llamaguard"].round != 1 || c.Models["gemma"].round != 0 {
 		t.Error("llamaguard isn't asked after gemma")
 	}
+	// rekey and ingest re-hash a question read back from classify_questions:
+	// it must come out as the same hash
+	for name, m := range c.Models {
+		q, _ := jsonRoundTrip(json.RawMessage(canonical(m.question))).(map[string]any)
+		if full, anyLimit := questionKeys(q); full != m.qhash || anyLimit != m.qany {
+			t.Errorf("%s: its question read back from the db hashes differently", name)
+		}
+		p, _ := m.question["params"].(map[string]any)
+		if _, has := p["max_tokens"]; has != (m.qhash != m.qany) {
+			t.Errorf("%s: max_tokens %v, but the two keys differ: %v", name, has, m.qhash != m.qany)
+		}
+	}
 	// gemma needs its schema's keys sorted (see classify.toml)
 	if !strings.Contains(c.Models["gemma"].Schema, "\"confidence\"") ||
 		strings.Index(c.Models["gemma"].Schema, `"confidence"`) > strings.Index(c.Models["gemma"].Schema, `"description"`) {
@@ -442,6 +475,144 @@ func TestClassifyConfig(t *testing.T) {
 		os.WriteFile(p, []byte(s), 0o644)
 		if _, err := readClassify(p); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", s, err, want)
+		}
+	}
+}
+
+// statusCancelled: the fake's answer for a batch line a cancel kept from running.
+const statusCancelled = -1
+
+func countOf(t *testing.T, dbPath, query string, args ...any) int {
+	t.Helper()
+	d, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var n int
+	if err := d.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+// An answer the model ended itself matches any max_tokens; one cut off at
+// max_tokens matches only that limit. So raising max_tokens asks again only
+// what was cut off.
+func TestClassifyMaxTokens(t *testing.T) {
+	for _, mode := range []string{"batch", "requests"} {
+		t.Run(mode, func(t *testing.T) {
+			fake, srv := newFakeAPI(t)
+			defer srv.Close()
+			dir, cfg := classifyEnv(t, mode, "")
+			db := filepath.Join(dir, "results.db")
+			args := []string{"--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--models", "lim,limc"}
+			limit := func(n string) {
+				params := "params = { temperature = 0.2, max_tokens = " + n + " }\n"
+				if n == "" {
+					params = "params = { temperature = 0.2 }\n"
+				}
+				writeCfg(t, cfg, srv.URL, mode, "[models.lim]\nbackend = \"fake\"\nkind = \"fields\"\nprompt = \"x\"\n"+params+
+					"[models.limc]\nbackend = \"fake\"\nkind = \"caption\"\nprompt = \"x\"\n"+params)
+			}
+			asks := func(n string, want int) {
+				t.Helper()
+				limit(n)
+				before := fake.total()
+				run(t, args...)
+				if got := fake.total() - before; got != want {
+					t.Errorf("max_tokens %q: asked %d, want %d", n, got, want)
+				}
+			}
+			asks("30", 4) // both pictures, both models; the long ones are cut off
+			// lim's cut-off JSON is a failure, kept with its reply
+			var why, finish, raw string
+			d, _ := sql.Open("sqlite", db)
+			err := d.QueryRow("SELECT error, finish, raw FROM classify_failures WHERE model = 'lim'").Scan(&why, &finish, &raw)
+			d.Close()
+			if err != nil || finish != "length" || !strings.Contains(why, "cut off") || !strings.Contains(raw, `"finish_reason":"length"`) {
+				t.Errorf("lim's failure: %q %q %q %v", why, finish, raw, err)
+			}
+			if n := countOf(t, db, "SELECT COUNT(*) FROM failures WHERE error LIKE '%cut off%'"); n != 1 {
+				t.Errorf("%d store failure(s) say cut off, want 1", n)
+			}
+			// limc's cut-off caption is an answer, for this limit only
+			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_answers WHERE finish = 'length'"); n != 1 {
+				t.Errorf("%d kept answer(s) cut off, want 1", n)
+			}
+			asks("30", 1)  // the same limit: only lim's failure again
+			asks("60", 2)  // more room: the two cut off, not the two that stopped
+			asks("100", 0) // everything has stopped by itself
+			asks("", 0)    // no limit at all
+			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_failures"); n != 0 {
+				t.Errorf("%d failure(s) left after they were answered", n)
+			}
+			if n := countOf(t, db, "SELECT COUNT(*) FROM failures"); n != 0 {
+				t.Errorf("%d store failure(s) left after they were answered", n)
+			}
+			// the rows are the latest answers, one per picture and model
+			if n := countOf(t, db, "SELECT COUNT(*) FROM annotations a JOIN provenances p ON p.id = a.provenance_id WHERE p.model = 'limc'"); n != 2 {
+				t.Errorf("limc has %d row(s), want 2", n)
+			}
+			// reparse keeps them so
+			run(t, "--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--reparse")
+			if n := countOf(t, db, "SELECT COUNT(*) FROM annotations a JOIN provenances p ON p.id = a.provenance_id WHERE p.model = 'limc'"); n != 2 {
+				t.Errorf("after reparse limc has %d row(s), want 2", n)
+			}
+		})
+	}
+}
+
+// A db from before finish was kept: its answers move to the key that
+// matches any max_tokens, except those cut off.
+func TestClassifyRekey(t *testing.T) {
+	fake, srv := newFakeAPI(t)
+	defer srv.Close()
+	dir, cfg := classifyEnv(t, "requests", "")
+	db := filepath.Join(dir, "results.db")
+	args := []string{"--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--models", "limc"}
+	write := func(n string) {
+		writeCfg(t, cfg, srv.URL, "requests", "[models.limc]\nbackend = \"fake\"\nkind = \"caption\"\nprompt = \"x\"\nparams = { max_tokens = "+n+" }\n")
+	}
+	write("30")
+	run(t, args...)
+	// make it old: every answer under the full question, no finish column
+	d, _ := sql.Open("sqlite", db)
+	for _, s := range []string{
+		`UPDATE classify_answers SET question = (SELECT question FROM classify_questions q
+			WHERE q.model = 'limc' AND q.json LIKE '%max_tokens%')`,
+		`ALTER TABLE classify_answers DROP COLUMN finish`,
+	} {
+		if _, err := d.Exec(s); err != nil {
+			t.Fatal(s, err)
+		}
+	}
+	d.Close()
+	write("60")
+	before := fake.total()
+	run(t, args...)
+	if n := fake.total() - before; n != 1 {
+		t.Errorf("after rekeying, max_tokens 60 asked %d, want 1 (the one cut off)", n)
+	}
+}
+
+// A batch line that never ran (cancelled, expired) is no failure: it is
+// asked again.
+func TestClassifyCancelled(t *testing.T) {
+	fake, srv := newFakeAPI(t)
+	defer srv.Close()
+	dir, cfg := classifyEnv(t, "batch", "")
+	writeCfg(t, cfg, srv.URL, "batch", "[models.cnl]\nbackend = \"fake\"\nkind = \"caption\"\nprompt = \"x\"\n")
+	db := filepath.Join(dir, "results.db")
+	args := []string{"--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--models", "cnl"}
+	run(t, args...)
+	run(t, args...)
+	if fake.asked["cnl"] != 4 {
+		t.Errorf("asked %d times over two runs, want 4", fake.asked["cnl"])
+	}
+	for _, q := range []string{"SELECT COUNT(*) FROM failures", "SELECT COUNT(*) FROM classify_failures", "SELECT COUNT(*) FROM classify_answers"} {
+		if n := countOf(t, db, q); n != 0 {
+			t.Errorf("%s: %d, want 0", q, n)
 		}
 	}
 }

@@ -17,8 +17,9 @@ package classify
 // picture that has an answer to the current question is not asked again,
 // so a run that stops part way resumes, a new picture costs one request
 // per model, and a changed prompt asks everything again (the new answers
-// are stored beside the old). --reparse rebuilds the db's rows from the
-// kept answers, asking nobody.
+// are stored beside the old) -- but not a changed max_tokens, which asks
+// again only what was cut off (questionKeys). --reparse rebuilds the db's
+// rows from the kept answers, asking nobody.
 
 import (
 	"bufio"
@@ -36,6 +37,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -144,6 +146,7 @@ type modelConf struct {
 	schema   any
 	question map[string]any // everything that decides the answer
 	qhash    string
+	qany     string // qhash without max_tokens (questionKeys)
 	round    int
 }
 
@@ -252,9 +255,53 @@ func readClassify(path string) (*classifyConf, error) {
 			"system": m.System, "prompt": m.Prompt, "schema": m.schema, "params": m.Params,
 			"seed": m.Seed, "max_pixels": m.MaxPixels, "resize": resizeName(m.MaxPixels), "needs": m.Needs,
 		}).(map[string]any)
-		m.qhash = sha(canonical(m.question))
+		m.qhash, m.qany = questionKeys(m.question)
 	}
 	return &c, nil
+}
+
+// questionKeys: the question's hash, and its hash without params.max_tokens.
+// An answer the model ended itself ("stop") is the same under any limit, so
+// it is kept under the second and matches whatever max_tokens is asked now;
+// one cut off ("length") is kept under the first and matches only its own
+// limit. Without a max_tokens the two are the same.
+func questionKeys(q map[string]any) (full, anyLimit string) {
+	return sha(canonical(q)), sha(canonical(withoutMaxTokens(q)))
+}
+
+func withoutMaxTokens(q map[string]any) map[string]any {
+	p, ok := q["params"].(map[string]any)
+	if !ok {
+		return q
+	}
+	if _, has := p["max_tokens"]; !has {
+		return q
+	}
+	q2 := maps.Clone(q)
+	p2 := maps.Clone(p)
+	delete(p2, "max_tokens")
+	q2["params"] = p2
+	return q2
+}
+
+func withoutMaxTokensIf(q map[string]any, drop bool) map[string]any {
+	if drop {
+		return withoutMaxTokens(q)
+	}
+	return q
+}
+
+// finishReason is a chat completion's choices[0].finish_reason ("" if none).
+func finishReason(raw []byte) string {
+	var r struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(raw, &r) != nil || len(r.Choices) == 0 {
+		return ""
+	}
+	return r.Choices[0].FinishReason
 }
 
 func resizeName(maxPixels int) any {
@@ -395,6 +442,20 @@ CREATE TABLE IF NOT EXISTS classify_answers (
   fingerprint TEXT,            -- the backend's system_fingerprint
   raw         TEXT NOT NULL,   -- the response body
   at          TEXT NOT NULL,
+  finish      TEXT,            -- its finish_reason: stop | length | ... (see questionKeys)
+  PRIMARY KEY (image_sha, question, context_sha)
+);
+-- the last failed answer of each picture still failing, with the reply
+-- itself when there was one (deleted when an answer comes)
+CREATE TABLE IF NOT EXISTS classify_failures (
+  image_sha   TEXT NOT NULL,
+  question    TEXT NOT NULL,
+  context_sha TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  error       TEXT NOT NULL,
+  finish      TEXT,            -- length: cut off at max_tokens (or the context)
+  raw         TEXT,
+  at          TEXT NOT NULL,
   PRIMARY KEY (image_sha, question, context_sha)
 );
 -- batches submitted and not yet read back: a run that stops resumes them
@@ -415,6 +476,73 @@ CREATE TABLE IF NOT EXISTS classify_pending (
   context     TEXT,
   PRIMARY KEY (backend, batch_id, custom_id)
 );`
+
+// rekey brings a db from before finish was kept up to date: it adds the
+// column, fills it from the replies, and moves every answer that ended by
+// itself to its question's key without max_tokens (questionKeys). It does
+// nothing the second time.
+func rekey(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('classify_answers') WHERE name = 'finish'`).Scan(&has); err != nil {
+		return err
+	}
+	if has > 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE classify_answers ADD COLUMN finish TEXT`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE classify_answers SET finish = json_extract(raw, '$.choices[0].finish_reason')
+		WHERE json_valid(raw)`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT question, model, json FROM classify_questions`)
+	if err != nil {
+		return err
+	}
+	type qrow struct{ hash, model, json string }
+	var qs []qrow
+	for rows.Next() {
+		var r qrow
+		rows.Scan(&r.hash, &r.model, &r.json)
+		qs = append(qs, r)
+	}
+	rows.Close()
+	moved := 0
+	for _, r := range qs {
+		q, _ := jsonRoundTrip(json.RawMessage(r.json)).(map[string]any)
+		if q == nil {
+			continue
+		}
+		full, anyLimit := questionKeys(q)
+		if full != r.hash || anyLimit == full {
+			continue // not a hash this code made, or no max_tokens: stays
+		}
+		if _, err := tx.Exec(`INSERT INTO classify_questions(question, model, json) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+			anyLimit, r.model, canonical(withoutMaxTokens(q))); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE OR IGNORE classify_answers SET question = ? WHERE question = ? AND finish IS NOT 'length'`,
+			anyLimit, full)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		moved += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if moved > 0 {
+		cli.Logf("%d answer(s) that ended by themselves now match any max_tokens", moved)
+	}
+	return nil
+}
 
 // ---- one question about one picture ----------------------------------------
 
@@ -523,7 +651,7 @@ func (c *classifier) contextFor(n *needsConf, imageSHA string) (string, error) {
 // todo is every picture this model has no answer to the current question for.
 func (c *classifier) todo(m *modelConf, shas []string) ([]item, error) {
 	have := map[string]bool{}
-	rows, err := c.st.DB.Query("SELECT image_sha, context_sha FROM classify_answers WHERE question = ?", m.qhash)
+	rows, err := c.st.DB.Query("SELECT image_sha, context_sha FROM classify_answers WHERE question IN (?, ?)", m.qhash, m.qany)
 	if err != nil {
 		return nil, err
 	}
@@ -571,18 +699,55 @@ func (c *classifier) record(m *modelConf, q map[string]any, it item, status int,
 	default:
 		cont = parseAnswer(m.Kind, m.name, it, string(raw))
 	}
+	finish := ""
+	if status == 200 {
+		finish = finishReason(raw)
+	}
+	ok := cont.Success && cont.Error == ""
+	if !ok && finish == "length" {
+		why := cont.Error
+		if why == "" {
+			why = "no result"
+		}
+		cont.Error = why + " (the reply was cut off: finish_reason length, it hit max_tokens or the context)"
+	}
+	full, anyLimit := questionKeys(q)
+	key := anyLimit
+	if finish == "length" {
+		key = full
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !cont.Success || cont.Error != "" {
+	if !ok {
 		c.failed[m.name]++
 	}
 	c.asked[m.name]++
-	if cont.Success && cont.Error == "" {
-		if _, err := c.st.DB.Exec(`INSERT INTO classify_answers(image_sha, question, context_sha, context, fingerprint, raw, at)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET context = excluded.context,
-			fingerprint = excluded.fingerprint, raw = excluded.raw, at = excluded.at`,
-			it.sha, m.qhash, it.ctxSHA, nullIfEmpty(it.context), nullIfEmpty(fingerprint), string(raw),
-			time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if ok {
+		if _, err := c.st.DB.Exec(`INSERT INTO classify_questions(question, model, json) VALUES (?, ?, ?)
+			ON CONFLICT DO NOTHING`, key, m.name, canonical(withoutMaxTokensIf(q, key != full))); err != nil {
+			return err
+		}
+		if _, err := c.st.DB.Exec(`INSERT INTO classify_answers(image_sha, question, context_sha, context, fingerprint, raw, at, finish)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET context = excluded.context,
+			fingerprint = excluded.fingerprint, raw = excluded.raw, at = excluded.at, finish = excluded.finish`,
+			it.sha, key, it.ctxSHA, nullIfEmpty(it.context), nullIfEmpty(fingerprint), string(raw), now,
+			nullIfEmpty(finish)); err != nil {
+			return err
+		}
+		if _, err := c.st.DB.Exec(`DELETE FROM classify_failures WHERE image_sha = ? AND context_sha = ? AND question IN (?, ?)`,
+			it.sha, it.ctxSHA, full, anyLimit); err != nil {
+			return err
+		}
+	} else {
+		var rawText any
+		if len(raw) > 0 {
+			rawText = string(raw)
+		}
+		if _, err := c.st.DB.Exec(`INSERT INTO classify_failures(image_sha, question, context_sha, model, error, finish, raw, at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET model = excluded.model, error = excluded.error,
+			finish = excluded.finish, raw = excluded.raw, at = excluded.at`,
+			it.sha, anyLimit, it.ctxSHA, m.name, cont.Error, nullIfEmpty(finish), rawText, now); err != nil {
 			return err
 		}
 	}
@@ -969,6 +1134,7 @@ func (c *classifier) ingest(ctx context.Context, ob openBatch, outID, errID stri
 		pending[id] = it
 	}
 	rows.Close()
+	unasked := 0
 	for _, fid := range []string{outID, errID} {
 		if fid == "" {
 			continue
@@ -1002,6 +1168,10 @@ func (c *classifier) ingest(ctx context.Context, ob openBatch, outID, errID stri
 			switch {
 			case l.Response != nil:
 				err = c.record(asked, q, it, l.Response.StatusCode, l.Response.Body, "")
+			case l.Error != nil && (l.Error.Code == "batch_cancelled" || l.Error.Code == "batch_expired"):
+				// never asked: not a failure, and the next run (or this
+				// one, for a batch from the last run) asks again
+				unasked++
 			case l.Error != nil:
 				err = c.record(asked, q, it, 0, nil, l.Error.Code+": "+l.Error.Message)
 			default:
@@ -1012,8 +1182,8 @@ func (c *classifier) ingest(ctx context.Context, ob openBatch, outID, errID stri
 			}
 		}
 	}
-	if len(pending) > 0 {
-		cli.Logf("%s: batch %s left %d picture(s) unanswered; the next run asks again", ob.model, ob.id, len(pending))
+	if n := len(pending) + unasked; n > 0 {
+		cli.Logf("%s: batch %s left %d picture(s) unasked (cancelled, expired or missing); they are asked again", ob.model, ob.id, n)
 	}
 	c.forgetBatch(ob)
 	return nil
@@ -1024,7 +1194,7 @@ func (c *classifier) ingest(ctx context.Context, ob openBatch, outID, errID stri
 // reparse rebuilds the store's rows from the kept answers.
 func (c *classifier) reparse() error {
 	rows, err := c.st.DB.Query(`SELECT a.image_sha, a.question, q.model, q.json, a.context_sha, COALESCE(a.context, ''), a.raw
-		FROM classify_answers a JOIN classify_questions q USING (question) ORDER BY a.at`)
+		FROM classify_answers a JOIN classify_questions q USING (question) ORDER BY a.at, a.rowid`)
 	if err != nil {
 		return err
 	}
@@ -1123,6 +1293,9 @@ func Run(args []string) error {
 	}
 	defer st.Close()
 	if _, err := st.DB.Exec(classifySchema); err != nil {
+		return err
+	}
+	if err := rekey(st.DB); err != nil {
 		return err
 	}
 	thumbs := dbPath + ".thumbs"
