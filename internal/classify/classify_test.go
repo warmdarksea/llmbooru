@@ -2,6 +2,7 @@ package classify
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -614,5 +615,49 @@ func TestClassifyCancelled(t *testing.T) {
 		if n := countOf(t, db, q); n != 0 {
 			t.Errorf("%s: %d, want 0", q, n)
 		}
+	}
+}
+
+// lines builds on every core but must hand the lines back in order, put an
+// unreadable picture's error in its own place, and not hang when the
+// reader stops early.
+func TestBatchLinesOrder(t *testing.T) {
+	dir := t.TempDir()
+	var items []item
+	for i := range 40 {
+		p := filepath.Join(dir, fmt.Sprintf("%02d.png", i))
+		writePNG(t, p, 50+i*7, 40, color.RGBA{uint8(i), 0, 0, 255}) // uneven sizes: uneven work
+		if i == 13 {
+			p = filepath.Join(dir, "missing.png")
+		}
+		items = append(items, item{sha: fmt.Sprintf("sha%02d", i), path: p})
+	}
+	c := &classifier{standin: filepath.Join(dir, "standins")}
+	m := &modelConf{Model: "x", MaxPixels: 3000}
+	i := 0
+	for l := range c.lines(context.Background(), m, items) {
+		if l.it.sha != items[i].sha {
+			t.Fatalf("line %d is %s, want %s", i, l.it.sha, items[i].sha)
+		}
+		if (l.err != nil) != (i == 13) {
+			t.Errorf("line %d: err %v", i, l.err)
+		}
+		if l.err == nil && !bytes.Contains(l.line, []byte(`"custom_id":"`+items[i].sha+`"`)) {
+			t.Errorf("line %d is not its own: %.80s", i, l.line)
+		}
+		i++
+	}
+	if i != len(items) {
+		t.Fatalf("%d lines, want %d", i, len(items))
+	}
+	n := 0
+	for range c.lines(context.Background(), m, items) {
+		if n++; n == 3 {
+			break // must return, not deadlock
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range c.lines(ctx, m, items) {
 	}
 }

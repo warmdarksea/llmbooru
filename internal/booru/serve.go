@@ -42,7 +42,7 @@ func Main(args []string) {
 	host := fs.String("host", "127.0.0.1", "address to listen on (0.0.0.0: every interface)")
 	port := fs.Int("port", 8800, "port to listen on")
 	thumbs := fs.String("thumbs", "", "cache directory for thumbnails and file hashes (default: <db>.thumbs)")
-	jobs := fs.Int("hash-jobs", min(4, runtime.NumCPU()), "files hashed in parallel while indexing --images")
+	jobs := fs.Int("hash-jobs", runtime.NumCPU(), "files hashed in parallel while indexing --images")
 	edit := fs.Bool("edit", false, "allow editing from the pages: add/remove values, upload/delete images\n(anyone who can reach --host:--port can edit; the db must be writable)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {

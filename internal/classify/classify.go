@@ -910,17 +910,14 @@ func (c *classifier) submit(ctx context.Context, m *modelConf, items []item) err
 		f, chunk, size = nil, nil, 0
 		return err
 	}
-	for _, it := range items {
-		body, err := c.body(m, it)
-		if err != nil {
-			if err := c.record(m, m.question, it, 0, nil, "the picture: "+err.Error()); err != nil {
+	for l := range c.lines(ctx, m, items) {
+		it, line := l.it, l.line
+		if l.err != nil {
+			if err := c.record(m, m.question, it, 0, nil, "the picture: "+l.err.Error()); err != nil {
 				return err
 			}
 			continue
 		}
-		line, _ := json.Marshal(map[string]any{"custom_id": it.customID(), "method": "POST",
-			"url": "/v1/chat/completions", "body": body})
-		line = append(line, '\n')
 		if int64(len(line)) > int64(b.BatchBytes) {
 			c.record(m, m.question, it, 0, nil, fmt.Sprintf("the request is %d bytes, over the backend's batch_bytes", len(line)))
 			continue
@@ -941,7 +938,78 @@ func (c *classifier) submit(ctx context.Context, m *modelConf, items []item) err
 		size += int64(len(line))
 		chunk = append(chunk, it)
 	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("interrupted; the next run resumes") // the last, partial file is not sent
+	}
 	return flush()
+}
+
+type batchLine struct {
+	it   item
+	line []byte // the jsonl line, newline included
+	err  error  // the picture could not be read
+}
+
+// lines builds the items' batch lines on every core -- making a stand-in
+// is ~0.8 s of one core for a 12 MP photo, everything else is noise -- and
+// yields them in the items' order, so the batch files come out the same
+// whatever the timing. At most 2 x cores lines are held at once.
+func (c *classifier) lines(ctx context.Context, m *modelConf, items []item) func(func(batchLine) bool) {
+	return func(yield func(batchLine) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		type job struct {
+			it  item
+			out chan batchLine
+		}
+		jobs := runtime.NumCPU()
+		work := make(chan job)
+		order := make(chan chan batchLine, 2*jobs)
+		var wg sync.WaitGroup
+		defer func() { cancel(); wg.Wait() }() // stopping early: the feeder gives up, the workers drain
+		for range jobs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range work {
+					l := batchLine{it: j.it}
+					var body map[string]any
+					if body, l.err = c.body(m, j.it); l.err == nil {
+						l.line, _ = json.Marshal(map[string]any{"custom_id": j.it.customID(), "method": "POST",
+							"url": "/v1/chat/completions", "body": body})
+						l.line = append(l.line, '\n')
+					}
+					j.out <- l // buffered: never blocks
+				}
+			}()
+		}
+		go func() {
+			defer close(order)
+			defer close(work)
+			for _, it := range items {
+				j := job{it, make(chan batchLine, 1)}
+				select {
+				case order <- j.out: // a free slot first: bounds what is held
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case work <- j:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		for out := range order {
+			select {
+			case l := <-out:
+				if !yield(l) {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
 }
 
 func (c *classifier) startBatch(ctx context.Context, m *modelConf, path string, items []item) error {
@@ -1236,7 +1304,7 @@ func Run(args []string) error {
 	db := fs.String("db", "", "the db to write (default: DIR/results.db)")
 	config := fs.String("config", "", "a classify.toml read on top of the built-in one")
 	only := fs.String("models", "", "comma-separated: ask only these models (default: every configured one)")
-	jobs := fs.Int("hash-jobs", min(4, runtime.NumCPU()), "files hashed in parallel")
+	jobs := fs.Int("hash-jobs", runtime.NumCPU(), "files hashed in parallel")
 	dry := fs.Bool("dry-run", false, "say what would be asked, ask nothing")
 	reparse := fs.Bool("reparse", false, "rebuild the db's rows from the kept answers, ask nothing")
 	showConfig := fs.Bool("print-config", false, "print the built-in classify.toml and exit")
