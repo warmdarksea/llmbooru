@@ -12,14 +12,16 @@ package classify
 // order, which is what lets gpu-timeshare answer one model at a time) or
 // with one request per picture.
 //
-// Every answer is kept verbatim in the db (classify_answers), keyed by the
-// picture and the question: the model's whole entry in the config. A
-// picture that has an answer to the current question is not asked again,
-// so a run that stops part way resumes, a new picture costs one request
-// per model, and a changed prompt asks everything again (the new answers
-// are stored beside the old) -- but not a changed max_tokens, which asks
-// again only what was cut off (questionKeys). --reparse rebuilds the db's
-// rows from the kept answers, asking nobody.
+// Only what an answer says is kept (the store's rows), never the reply
+// itself: remembering replies is the backend's business (gpu-timeshare
+// caches them), so reading answers again after a parser fix is a re-run
+// with the markers cleared. classify_done marks which picture has an
+// answer to which question -- the model's whole entry in the config -- and
+// a marked picture is not asked again, so a run that stops part way
+// resumes, a new picture costs one request per model, and a changed prompt
+// asks everything again (the new rows stand beside the old) -- but not a
+// changed max_tokens, which asks again only what was cut off
+// (questionKeys).
 
 import (
 	"bufio"
@@ -433,31 +435,17 @@ CREATE TABLE IF NOT EXISTS classify_questions (
   model    TEXT NOT NULL,
   json     TEXT NOT NULL
 );
--- every answer, verbatim: what --reparse rebuilds the rows from
-CREATE TABLE IF NOT EXISTS classify_answers (
-  image_sha   TEXT NOT NULL,
-  question    TEXT NOT NULL REFERENCES classify_questions(question),
-  context_sha TEXT NOT NULL,   -- '' unless the question reads another model's answer
-  context     TEXT,
-  fingerprint TEXT,            -- the backend's system_fingerprint
-  raw         TEXT NOT NULL,   -- the response body
-  at          TEXT NOT NULL,
-  finish      TEXT,            -- its finish_reason: stop | length | ... (see questionKeys)
-  PRIMARY KEY (image_sha, question, context_sha)
-);
--- the last failed answer of each picture still failing, with the reply
--- itself when there was one (deleted when an answer comes)
-CREATE TABLE IF NOT EXISTS classify_failures (
-  image_sha   TEXT NOT NULL,
-  question    TEXT NOT NULL,
-  context_sha TEXT NOT NULL,
-  model       TEXT NOT NULL,
-  error       TEXT NOT NULL,
-  finish      TEXT,            -- length: cut off at max_tokens (or the context)
-  raw         TEXT,
-  at          TEXT NOT NULL,
-  PRIMARY KEY (image_sha, question, context_sha)
-);
+-- which picture has an answer to which question: what a re-run skips.
+-- The reply itself is not kept (the store's rows are what it said).
+-- question is the 32-byte sha256 of a classify_questions key (the one
+-- questionKeys picks by finish_reason); context the sha256 of what a guard
+-- read, X'' for every other question.
+CREATE TABLE IF NOT EXISTS classify_done (
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  question BLOB    NOT NULL,
+  context  BLOB    NOT NULL,
+  PRIMARY KEY (question, image_id, context)
+) WITHOUT ROWID;
 -- batches submitted and not yet read back: a run that stops resumes them
 CREATE TABLE IF NOT EXISTS classify_batches (
   id       TEXT NOT NULL,
@@ -477,71 +465,15 @@ CREATE TABLE IF NOT EXISTS classify_pending (
   PRIMARY KEY (backend, batch_id, custom_id)
 );`
 
-// rekey brings a db from before finish was kept up to date: it adds the
-// column, fills it from the replies, and moves every answer that ended by
-// itself to its question's key without max_tokens (questionKeys). It does
-// nothing the second time.
-func rekey(db *sql.DB) error {
-	var has int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('classify_answers') WHERE name = 'finish'`).Scan(&has); err != nil {
-		return err
-	}
-	if has > 0 {
-		return nil
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`ALTER TABLE classify_answers ADD COLUMN finish TEXT`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE classify_answers SET finish = json_extract(raw, '$.choices[0].finish_reason')
-		WHERE json_valid(raw)`); err != nil {
-		return err
-	}
-	rows, err := tx.Query(`SELECT question, model, json FROM classify_questions`)
-	if err != nil {
-		return err
-	}
-	type qrow struct{ hash, model, json string }
-	var qs []qrow
-	for rows.Next() {
-		var r qrow
-		rows.Scan(&r.hash, &r.model, &r.json)
-		qs = append(qs, r)
-	}
-	rows.Close()
-	moved := 0
-	for _, r := range qs {
-		q, _ := jsonRoundTrip(json.RawMessage(r.json)).(map[string]any)
-		if q == nil {
-			continue
-		}
-		full, anyLimit := questionKeys(q)
-		if full != r.hash || anyLimit == full {
-			continue // not a hash this code made, or no max_tokens: stays
-		}
-		if _, err := tx.Exec(`INSERT INTO classify_questions(question, model, json) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-			anyLimit, r.model, canonical(withoutMaxTokens(q))); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`UPDATE OR IGNORE classify_answers SET question = ? WHERE question = ? AND finish IS NOT 'length'`,
-			anyLimit, full)
-		if err != nil {
-			return err
-		}
-		n, _ := res.RowsAffected()
-		moved += int(n)
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if moved > 0 {
-		cli.Logf("%d answer(s) that ended by themselves now match any max_tokens", moved)
-	}
-	return nil
+// errKeptReplies is classify's error for a db from before replies stopped
+// being kept (classify_answers): it is converted outside slopbooru, once,
+// not here (the markers' keys come from the replies' finish_reason).
+var errKeptReplies = errors.New("the db keeps model replies (classify_answers) from an older slopbooru: convert it first")
+
+func keptReplies(db *sql.DB) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('classify_answers', 'classify_failures')`).Scan(&n)
+	return n > 0, err
 }
 
 // ---- one question about one picture ----------------------------------------
@@ -651,7 +583,8 @@ func (c *classifier) contextFor(n *needsConf, imageSHA string) (string, error) {
 // todo is every picture this model has no answer to the current question for.
 func (c *classifier) todo(m *modelConf, shas []string) ([]item, error) {
 	have := map[string]bool{}
-	rows, err := c.st.DB.Query("SELECT image_sha, context_sha FROM classify_answers WHERE question IN (?, ?)", m.qhash, m.qany)
+	rows, err := c.st.DB.Query(`SELECT lower(hex(i.hash)), lower(hex(d.context)) FROM classify_done d
+		JOIN images i ON i.id = d.image_id WHERE d.question IN (unhex(?), unhex(?))`, m.qhash, m.qany)
 	if err != nil {
 		return nil, err
 	}
@@ -716,42 +649,21 @@ func (c *classifier) record(m *modelConf, q map[string]any, it item, status int,
 	if finish == "length" {
 		key = full
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !ok {
 		c.failed[m.name]++
 	}
 	c.asked[m.name]++
-	if ok {
-		if _, err := c.st.DB.Exec(`INSERT INTO classify_questions(question, model, json) VALUES (?, ?, ?)
-			ON CONFLICT DO NOTHING`, key, m.name, canonical(withoutMaxTokensIf(q, key != full))); err != nil {
-			return err
-		}
-		if _, err := c.st.DB.Exec(`INSERT INTO classify_answers(image_sha, question, context_sha, context, fingerprint, raw, at, finish)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET context = excluded.context,
-			fingerprint = excluded.fingerprint, raw = excluded.raw, at = excluded.at, finish = excluded.finish`,
-			it.sha, key, it.ctxSHA, nullIfEmpty(it.context), nullIfEmpty(fingerprint), string(raw), now,
-			nullIfEmpty(finish)); err != nil {
-			return err
-		}
-		if _, err := c.st.DB.Exec(`DELETE FROM classify_failures WHERE image_sha = ? AND context_sha = ? AND question IN (?, ?)`,
-			it.sha, it.ctxSHA, full, anyLimit); err != nil {
-			return err
-		}
-	} else {
-		var rawText any
-		if len(raw) > 0 {
-			rawText = string(raw)
-		}
-		if _, err := c.st.DB.Exec(`INSERT INTO classify_failures(image_sha, question, context_sha, model, error, finish, raw, at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET model = excluded.model, error = excluded.error,
-			finish = excluded.finish, raw = excluded.raw, at = excluded.at`,
-			it.sha, anyLimit, it.ctxSHA, m.name, cont.Error, nullIfEmpty(finish), rawText, now); err != nil {
-			return err
-		}
+	if _, err := c.st.Write(im, provenance(m.name, q, m.backend.URL, fingerprint), kindOf(q), cont); err != nil || !ok {
+		return err
 	}
-	_, err = c.st.Write(im, provenance(m.name, q, m.backend.URL, fingerprint), kindOf(q), cont)
+	if _, err := c.st.DB.Exec(`INSERT INTO classify_questions(question, model, json) VALUES (?, ?, ?)
+		ON CONFLICT DO NOTHING`, key, m.name, canonical(withoutMaxTokensIf(q, key != full))); err != nil {
+		return err
+	}
+	_, err = c.st.DB.Exec(`INSERT OR IGNORE INTO classify_done(image_id, question, context)
+		SELECT id, unhex(?), unhex(?) FROM images WHERE hash = unhex(?)`, key, it.ctxSHA, it.sha)
 	return err
 }
 
@@ -1257,45 +1169,6 @@ func (c *classifier) ingest(ctx context.Context, ob openBatch, outID, errID stri
 	return nil
 }
 
-// ---- reparse ---------------------------------------------------------------
-
-// reparse rebuilds the store's rows from the kept answers.
-func (c *classifier) reparse() error {
-	rows, err := c.st.DB.Query(`SELECT a.image_sha, a.question, q.model, q.json, a.context_sha, COALESCE(a.context, ''), a.raw
-		FROM classify_answers a JOIN classify_questions q USING (question) ORDER BY a.at, a.rowid`)
-	if err != nil {
-		return err
-	}
-	type ans struct {
-		it          item
-		qhash, name string
-		q           map[string]any
-		raw         string
-	}
-	var all []ans
-	for rows.Next() {
-		var a ans
-		var qj string
-		rows.Scan(&a.it.sha, &a.qhash, &a.name, &qj, &a.it.ctxSHA, &a.it.context, &a.raw)
-		a.q, _ = jsonRoundTrip(json.RawMessage(qj)).(map[string]any)
-		all = append(all, a)
-	}
-	rows.Close()
-	n := 0
-	for _, a := range all {
-		a.it.path = c.index.Path(a.it.sha)
-		backendURL, _ := a.q["backend"].(string)
-		m := &modelConf{name: a.name, Kind: kindOf(a.q), qhash: a.qhash, question: a.q,
-			backend: &backendConf{URL: backendURL}}
-		if err := c.record(m, a.q, a.it, 200, []byte(a.raw), ""); err != nil {
-			return err
-		}
-		n++
-	}
-	cli.Logf("reparse: %d answer(s) written into the store again", n)
-	return nil
-}
-
 // ---- the command -----------------------------------------------------------
 
 func Run(args []string) error {
@@ -1306,7 +1179,6 @@ func Run(args []string) error {
 	only := fs.String("models", "", "comma-separated: ask only these models (default: every configured one)")
 	jobs := fs.Int("hash-jobs", runtime.NumCPU(), "files hashed in parallel")
 	dry := fs.Bool("dry-run", false, "say what would be asked, ask nothing")
-	reparse := fs.Bool("reparse", false, "rebuild the db's rows from the kept answers, ask nothing")
 	showConfig := fs.Bool("print-config", false, "print the built-in classify.toml and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "%s classify: ask models about pictures, into the db\n\n"+
@@ -1360,10 +1232,13 @@ func Run(args []string) error {
 		return fmt.Errorf("cannot open %s: %v", *db, err)
 	}
 	defer st.Close()
-	if _, err := st.DB.Exec(classifySchema); err != nil {
-		return err
+	if kept, err := keptReplies(st.DB); err != nil || kept {
+		if err == nil {
+			err = errKeptReplies
+		}
+		return fmt.Errorf("%s: %w", *db, err)
 	}
-	if err := rekey(st.DB); err != nil {
+	if _, err := st.DB.Exec(classifySchema); err != nil {
 		return err
 	}
 	thumbs := dbPath + ".thumbs"
@@ -1384,12 +1259,6 @@ func Run(args []string) error {
 
 	c := &classifier{st: st, cfg: cfg, index: ix, standin: filepath.Join(thumbs, "standins"),
 		asked: map[string]int{}, failed: map[string]int{}}
-	if *reparse {
-		if err := c.reparse(); err != nil {
-			return err
-		}
-		return nil
-	}
 	for _, m := range cfg.Models {
 		if _, err := st.DB.Exec("INSERT OR IGNORE INTO classify_questions(question, model, json) VALUES (?, ?, ?)",
 			m.qhash, m.name, canonical(m.question)); err != nil {

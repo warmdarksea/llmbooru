@@ -268,9 +268,10 @@ what lets gpu-timeshare answer one model at a time instead of swapping
 models back and forth. If a run is interrupted, the next run collects its
 batches first.
 
-**Answers are kept.** Every answer is stored in the database word for
-word, keyed by the picture and the question, where the question is the
-model's whole entry in the config. So:
+**What's kept is what the answers say**, never the replies themselves.
+The database remembers which picture has been answered for which
+question, where the question is the model's whole entry in the config.
+So:
 - a picture that already has an answer isn't asked again;
 - a stopped run picks up where it left off;
 - an edited prompt asks everything again, and stores the new answers
@@ -278,10 +279,13 @@ model's whole entry in the config. So:
 - `max_tokens` is the exception: an answer the model finished itself
   counts under any limit, so raising it asks again only the answers that
   were cut off;
-- a failed answer is kept in `classify_failures`, with the reply and why
-  it ended (`finish = 'length'`: cut off), until an answer replaces it;
-- `--reparse` rebuilds the site's rows from the kept answers without
-  asking anyone.
+- a failed answer is shown on the site with why it failed (including
+  "cut off" when it hit `max_tokens`), and is asked again next run.
+
+To have everything read again (say, after a fix to how answers are read),
+empty the `classify_done` table and run classify again. Keeping replies
+is the server's job: gpu-timeshare answers a question it has seen before
+from its cache, without the GPU.
 
 A model that reads another model's answer, like the safety model reading
 a description, is asked after that model.

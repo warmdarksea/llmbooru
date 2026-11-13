@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -378,13 +379,23 @@ func TestClassify(t *testing.T) {
 			if n := fake.total() - before; n != 0 {
 				t.Errorf("a second run asked %d time(s)", n)
 			}
-			// reparse rebuilds the same rows from the kept answers
+			// no reply is kept: clearing the markers asks everything again
+			// (the backend's cache answers that, on gpu-timeshare), into
+			// the same rows
+			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_done"); n != 8 {
+				t.Errorf("%d marker(s), want 8 (4 models, 2 pictures)", n)
+			}
 			d, _ := sql.Open("sqlite", db)
 			d.Exec("DELETE FROM annotations")
+			d.Exec("DELETE FROM classify_done")
 			d.Close()
-			run(t, "--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--reparse")
+			before = fake.total()
+			run(t, args...)
+			if n := fake.total() - before; n != 8 {
+				t.Errorf("without markers a run asked %d time(s), want 8", n)
+			}
 			if got := rowsOf(t, db); strings.Join(got, "\n") != joined {
-				t.Errorf("reparse:\n%s\nwant\n%s", strings.Join(got, "\n"), joined)
+				t.Errorf("asked again:\n%s\nwant\n%s", strings.Join(got, "\n"), joined)
 			}
 
 			// a changed prompt is a new question: asked again, beside the old
@@ -425,11 +436,11 @@ func TestClassifyFailure(t *testing.T) {
 	}
 	d, _ := sql.Open("sqlite", db)
 	defer d.Close()
-	var failures, answers int
+	var failures, done int
 	d.QueryRow("SELECT COUNT(*) FROM failures").Scan(&failures)
-	d.QueryRow("SELECT COUNT(*) FROM classify_answers").Scan(&answers)
-	if failures != 2 || answers != 0 {
-		t.Errorf("failures %d (want 2), kept answers %d (want 0)", failures, answers)
+	d.QueryRow("SELECT COUNT(*) FROM classify_done").Scan(&done)
+	if failures != 2 || done != 0 {
+		t.Errorf("failures %d (want 2), markers %d (want 0)", failures, done)
 	}
 }
 
@@ -446,7 +457,7 @@ func TestClassifyConfig(t *testing.T) {
 	if c.Models["llamaguard"].round != 1 || c.Models["gemma"].round != 0 {
 		t.Error("llamaguard isn't asked after gemma")
 	}
-	// rekey and ingest re-hash a question read back from classify_questions:
+	// ingest re-hashes a question read back from classify_questions:
 	// it must come out as the same hash
 	for name, m := range c.Models {
 		q, _ := jsonRoundTrip(json.RawMessage(canonical(m.question))).(map[string]any)
@@ -526,28 +537,24 @@ func TestClassifyMaxTokens(t *testing.T) {
 				}
 			}
 			asks("30", 4) // both pictures, both models; the long ones are cut off
-			// lim's cut-off JSON is a failure, kept with its reply
-			var why, finish, raw string
-			d, _ := sql.Open("sqlite", db)
-			err := d.QueryRow("SELECT error, finish, raw FROM classify_failures WHERE model = 'lim'").Scan(&why, &finish, &raw)
-			d.Close()
-			if err != nil || finish != "length" || !strings.Contains(why, "cut off") || !strings.Contains(raw, `"finish_reason":"length"`) {
-				t.Errorf("lim's failure: %q %q %q %v", why, finish, raw, err)
-			}
+			// lim's cut-off JSON is a failure (the store's, saying so)
 			if n := countOf(t, db, "SELECT COUNT(*) FROM failures WHERE error LIKE '%cut off%'"); n != 1 {
 				t.Errorf("%d store failure(s) say cut off, want 1", n)
 			}
-			// limc's cut-off caption is an answer, for this limit only
-			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_answers WHERE finish = 'length'"); n != 1 {
-				t.Errorf("%d kept answer(s) cut off, want 1", n)
+			// limc's cut-off caption is an answer, for this limit only: its
+			// marker is under the full question, the other three under the
+			// question without max_tokens
+			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_done"); n != 3 {
+				t.Errorf("%d marker(s), want 3", n)
+			}
+			if n := countOf(t, db, `SELECT COUNT(*) FROM classify_done d JOIN classify_questions q ON d.question = unhex(q.question)
+				WHERE q.json LIKE '%max_tokens%'`); n != 1 {
+				t.Errorf("%d marker(s) under a question with max_tokens, want 1 (the one cut off)", n)
 			}
 			asks("30", 1)  // the same limit: only lim's failure again
 			asks("60", 2)  // more room: the two cut off, not the two that stopped
 			asks("100", 0) // everything has stopped by itself
 			asks("", 0)    // no limit at all
-			if n := countOf(t, db, "SELECT COUNT(*) FROM classify_failures"); n != 0 {
-				t.Errorf("%d failure(s) left after they were answered", n)
-			}
 			if n := countOf(t, db, "SELECT COUNT(*) FROM failures"); n != 0 {
 				t.Errorf("%d store failure(s) left after they were answered", n)
 			}
@@ -555,45 +562,27 @@ func TestClassifyMaxTokens(t *testing.T) {
 			if n := countOf(t, db, "SELECT COUNT(*) FROM annotations a JOIN provenances p ON p.id = a.provenance_id WHERE p.model = 'limc'"); n != 2 {
 				t.Errorf("limc has %d row(s), want 2", n)
 			}
-			// reparse keeps them so
-			run(t, "--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--reparse")
-			if n := countOf(t, db, "SELECT COUNT(*) FROM annotations a JOIN provenances p ON p.id = a.provenance_id WHERE p.model = 'limc'"); n != 2 {
-				t.Errorf("after reparse limc has %d row(s), want 2", n)
-			}
 		})
 	}
 }
 
-// A db from before finish was kept: its answers move to the key that
-// matches any max_tokens, except those cut off.
-func TestClassifyRekey(t *testing.T) {
-	fake, srv := newFakeAPI(t)
+// A db from before replies stopped being kept is refused, untouched: it is
+// converted outside slopbooru.
+func TestClassifyKeptReplies(t *testing.T) {
+	_, srv := newFakeAPI(t)
 	defer srv.Close()
 	dir, cfg := classifyEnv(t, "requests", "")
+	writeCfg(t, cfg, srv.URL, "requests", "[models.limc]\nbackend = \"fake\"\nkind = \"caption\"\nprompt = \"x\"\n")
 	db := filepath.Join(dir, "results.db")
 	args := []string{"--images", filepath.Join(dir, "pics"), "--db", db, "--config", cfg, "--models", "limc"}
-	write := func(n string) {
-		writeCfg(t, cfg, srv.URL, "requests", "[models.limc]\nbackend = \"fake\"\nkind = \"caption\"\nprompt = \"x\"\nparams = { max_tokens = "+n+" }\n")
-	}
-	write("30")
 	run(t, args...)
-	// make it old: every answer under the full question, no finish column
 	d, _ := sql.Open("sqlite", db)
-	for _, s := range []string{
-		`UPDATE classify_answers SET question = (SELECT question FROM classify_questions q
-			WHERE q.model = 'limc' AND q.json LIKE '%max_tokens%')`,
-		`ALTER TABLE classify_answers DROP COLUMN finish`,
-	} {
-		if _, err := d.Exec(s); err != nil {
-			t.Fatal(s, err)
-		}
+	if _, err := d.Exec("CREATE TABLE classify_answers (image_sha TEXT, raw TEXT)"); err != nil {
+		t.Fatal(err)
 	}
 	d.Close()
-	write("60")
-	before := fake.total()
-	run(t, args...)
-	if n := fake.total() - before; n != 1 {
-		t.Errorf("after rekeying, max_tokens 60 asked %d, want 1 (the one cut off)", n)
+	if err := Run(args); !errors.Is(err, errKeptReplies) {
+		t.Errorf("a db with classify_answers: %v, want errKeptReplies", err)
 	}
 }
 
@@ -611,7 +600,7 @@ func TestClassifyCancelled(t *testing.T) {
 	if fake.asked["cnl"] != 4 {
 		t.Errorf("asked %d times over two runs, want 4", fake.asked["cnl"])
 	}
-	for _, q := range []string{"SELECT COUNT(*) FROM failures", "SELECT COUNT(*) FROM classify_failures", "SELECT COUNT(*) FROM classify_answers"} {
+	for _, q := range []string{"SELECT COUNT(*) FROM failures", "SELECT COUNT(*) FROM classify_done"} {
 		if n := countOf(t, db, q); n != 0 {
 			t.Errorf("%s: %d, want 0", q, n)
 		}
