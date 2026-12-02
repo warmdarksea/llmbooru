@@ -3,11 +3,11 @@ package booru
 import (
 	"errors"
 	"fmt"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/index"
 	"net/http"
 	"net/url"
 	"os"
-	"slopbooru/internal/cli"
-	"slopbooru/internal/index"
 	"strconv"
 	"strings"
 	"time"

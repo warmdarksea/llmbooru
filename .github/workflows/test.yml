@@ -1,5 +1,5 @@
 # Every test: go vet/test/gofmt, the static check, and the end-to-end
-# slopcheck on linux and on the windows binary under wine
+# llmcheck on linux and on the windows binary under wine
 # (nix-build -A tests.all). Started by hand, or by build.yml.
 name: test
 

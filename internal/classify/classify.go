@@ -1,9 +1,9 @@
 package classify
 
-// slopbooru classify: ask models about the pictures in a directory, and
+// llmbooru classify: ask models about the pictures in a directory, and
 // write what they said into the db the booru browses.
 //
-//	slopbooru classify --images DIR [--db DIR/results.db] [--config FILE] [--models a,b]
+//	llmbooru classify --images DIR [--db DIR/results.db] [--config FILE] [--models a,b]
 //
 // The models, and where they are asked, are classify.toml's (built in; a
 // --config file is read on top). A backend is anything that speaks the
@@ -55,12 +55,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/images"
-	"slopbooru/internal/imagestore"
-	"slopbooru/internal/index"
-	"slopbooru/internal/model"
-	"slopbooru/internal/store"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/images"
+	"llmbooru/internal/imagestore"
+	"llmbooru/internal/index"
+	"llmbooru/internal/model"
+	"llmbooru/internal/store"
 )
 
 //go:embed classify.toml
@@ -170,11 +170,16 @@ func readClassify(path string) (*classifyConf, error) {
 		if err != nil {
 			return nil, err
 		}
-		if und := md.Undecoded(); len(und) > 0 {
-			var keys []string
-			for _, k := range und {
-				keys = append(keys, k.String())
+		var keys []string
+		for _, k := range md.Undecoded() {
+			// params takes any request field; the toml package leaves a
+			// table nested in it (chat_template_kwargs = {...}) undecoded
+			if len(k) > 3 && k[0] == "models" && k[2] == "params" {
+				continue
 			}
+			keys = append(keys, k.String())
+		}
+		if len(keys) > 0 {
 			return nil, fmt.Errorf("%s: unknown setting(s): %s", path, strings.Join(keys, ", "))
 		}
 		for k, v := range over.Backends {
@@ -466,9 +471,9 @@ CREATE TABLE IF NOT EXISTS classify_pending (
 );`
 
 // errKeptReplies is classify's error for a db from before replies stopped
-// being kept (classify_answers): it is converted outside slopbooru, once,
+// being kept (classify_answers): it is converted outside llmbooru, once,
 // not here (the markers' keys come from the replies' finish_reason).
-var errKeptReplies = errors.New("the db keeps model replies (classify_answers) from an older slopbooru: convert it first")
+var errKeptReplies = errors.New("the db keeps model replies (classify_answers) from an older version: convert it first")
 
 func keptReplies(db *sql.DB) (bool, error) {
 	var n int
@@ -687,7 +692,7 @@ func provenance(name string, q map[string]any, backendURL, fingerprint string) s
 		path = upstream
 	}
 	return store.Provenance{Model: name, Mode: kindOf(q), ModelPath: path,
-		RunnerPath: "slopbooru classify", Engine: backendURL, Params: q}
+		RunnerPath: "llmbooru classify", Engine: backendURL, Params: q}
 }
 
 // parseAnswer reads a chat completion as the contribution its kind means.
@@ -799,7 +804,7 @@ func (c *classifier) ask(ctx context.Context, m *modelConf, items []item) error 
 // batch_bytes, uploads each and starts a batch on it.
 func (c *classifier) submit(ctx context.Context, m *modelConf, items []item) error {
 	b := m.backend
-	tmp, err := os.MkdirTemp("", "slopbooru-batch-")
+	tmp, err := os.MkdirTemp("", "llmbooru-batch-")
 	if err != nil {
 		return err
 	}
@@ -958,7 +963,7 @@ func (c *classifier) startBatch(ctx context.Context, m *modelConf, path string, 
 	}
 	json.Unmarshal(raw, &file)
 	req, _ := json.Marshal(map[string]any{"input_file_id": file.ID, "endpoint": "/v1/chat/completions",
-		"completion_window": b.Window, "metadata": map[string]string{"slopbooru_model": m.name}})
+		"completion_window": b.Window, "metadata": map[string]string{"llmbooru_model": m.name}})
 	raw, err = b.call(ctx, "POST", "/batches", "application/json", bytes.NewReader(req), 5*time.Minute)
 	if err != nil {
 		return fmt.Errorf("%s: starting a batch: %w", m.name, err)

@@ -2,9 +2,9 @@ package booru
 
 import (
 	"database/sql"
+	"llmbooru/internal/sqliteuri"
 	"regexp"
 	"runtime"
-	"slopbooru/internal/sqliteuri"
 	"strings"
 
 	_ "modernc.org/sqlite" // pure go: no cgo, no libsqlite3 on the host

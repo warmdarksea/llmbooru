@@ -1,4 +1,4 @@
-// Package cli is what every slopbooru command shares: the name it goes by
+// Package cli is what every llmbooru command shares: the name it goes by
 // and how it reports.
 package cli
 
@@ -7,10 +7,10 @@ import (
 	"os"
 )
 
-// set at link time: -X slopbooru/internal/cli.Brand=llm-booru inside the
+// set at link time: -X llmbooru/internal/cli.Brand=llm-booru inside the
 // llm-qwen project
 var (
-	Brand   = "slopbooru"
+	Brand   = "llmbooru"
 	Version = "dev"
 )
 

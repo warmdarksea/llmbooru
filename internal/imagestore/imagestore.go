@@ -26,8 +26,8 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
-	"slopbooru/internal/images"
-	"slopbooru/internal/store"
+	"llmbooru/internal/images"
+	"llmbooru/internal/store"
 )
 
 type Store struct{ Root string }

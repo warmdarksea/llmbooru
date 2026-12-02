@@ -1,4 +1,4 @@
-module slopbooru
+module llmbooru
 
 go 1.26.0
 

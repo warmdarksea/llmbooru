@@ -1,7 +1,9 @@
-# The release binaries -- linux and windows, amd64 and arm64, with
-# SHA256SUMS -- built after the tests pass and uploaded as the run's
-# artifact. With a tag, also published as a GitHub release (downloadable
-# without a GitHub account). Started by hand only.
+# The release: llmbooru-VERSION-linux-amd64.zip and
+# llmbooru-VERSION-windows-amd64.zip (each the static binary plus
+# classify.toml) with SHA256SUMS, built by nix-build -A release after the
+# tests pass and uploaded as the run's artifact. With a tag, also published
+# as a GitHub release (downloadable without a GitHub account). Started by
+# hand only.
 name: build
 
 on:
@@ -32,10 +34,11 @@ jobs:
           mkdir dist
           cp -L result/* dist/
           ls -l dist
+          for z in dist/*.zip; do unzip -l "$z"; done
           cat dist/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: slopbooru-${{ github.sha }}
+          name: llmbooru-${{ github.sha }}
           path: dist/
           if-no-files-found: error
 
@@ -48,7 +51,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: slopbooru-${{ github.sha }}
+          name: llmbooru-${{ github.sha }}
           path: dist
       - name: gh release create
         env:
@@ -56,5 +59,5 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "slopbooru $TAG" \
-            --notes "Static binaries for linux and windows (amd64, arm64), built from $GITHUB_SHA. Checksums in SHA256SUMS."
+            --target "$GITHUB_SHA" --title "llmbooru $TAG" \
+            --notes "Static binaries for linux and windows (amd64), each zipped with classify.toml, built from $GITHUB_SHA. Checksums in SHA256SUMS."

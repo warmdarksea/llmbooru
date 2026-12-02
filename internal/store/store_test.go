@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"slopbooru/internal/model"
+	"llmbooru/internal/model"
 )
 
 // A newer answer to the same question replaces the older one's rows, even

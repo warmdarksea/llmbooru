@@ -3,7 +3,7 @@ package model
 import (
 	"testing"
 
-	"slopbooru/internal/pyjson"
+	"llmbooru/internal/pyjson"
 )
 
 func logprobs(t *testing.T, s string) any {

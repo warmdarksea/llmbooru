@@ -32,4 +32,4 @@ func outdated(db *sql.DB) (bool, error) {
 }
 
 // ErrOutdated is Open's error for a db in the old layout.
-var ErrOutdated = fmt.Errorf("the db is in slopbooru's old layout (annotations as a table, hashes as text): make a new one")
+var ErrOutdated = fmt.Errorf("the db is in llmbooru's old layout (annotations as a table, hashes as text): make a new one")

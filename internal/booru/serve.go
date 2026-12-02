@@ -1,5 +1,5 @@
-// Package booru is slopbooru's web front end over the recognition
-// store's sqlite db: `slopbooru [serve] --db results.db --images DIR`.
+// Package booru is llmbooru's web front end over the recognition
+// store's sqlite db: `llmbooru [serve] --db results.db --images DIR`.
 //
 // No dependencies on the host: pure Go sqlite (modernc.org/sqlite, FTS5
 // included), stdlib http, Go image decoders for the thumbnails. Pages: /
@@ -24,14 +24,14 @@ import (
 	"strconv"
 	"time"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/index"
-	"slopbooru/internal/store"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/index"
+	"llmbooru/internal/store"
 )
 
 var logf, die = cli.Logf, cli.Die
 
-// Main is `slopbooru [serve] ARGS`: index the pictures, then serve.
+// Main is `llmbooru [serve] ARGS`: index the pictures, then serve.
 func Main(args []string) {
 	brand, version := cli.Brand, cli.Version
 	_ = version
@@ -121,7 +121,7 @@ func Main(args []string) {
 	}
 
 	srv := &Server{store: store, thumbs: cacheDir, imagesDir: imagesAbs(*images),
-		verbose: os.Getenv("SLOPBOORU_VERBOSE") != "" || os.Getenv("LLM_BOORU_VERBOSE") != ""}
+		verbose: os.Getenv("LLMBOORU_VERBOSE") != "" || os.Getenv("LLM_BOORU_VERBOSE") != ""}
 	if *images != "" {
 		if st, err := os.Stat(*images); err != nil || !st.IsDir() {
 			die("no such directory: %s", *images)

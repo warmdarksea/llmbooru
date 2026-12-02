@@ -1,4 +1,4 @@
-# slopbooru classify: which models are asked about the pictures, where,
+# llmbooru classify: which models are asked about the pictures, where,
 # and how. This file is built in; a --config file is read on top of it,
 # and replaces a [backends.NAME] or [models.NAME] whole (enabled = false
 # drops a model).
@@ -10,7 +10,7 @@
 # (downscaled past max_pixels) inline as a data: URL, plus params (any
 # request field: sampling, logprobs, vllm's extensions). Change anything
 # here and the question changes: the next run asks again, and the answer
-# is stored beside the old one. Its kind says how slopbooru reads the
+# is stored beside the old one. Its kind says how llmbooru reads the
 # answer:
 #
 #   fields   a JSON object (the schema below): description, text, tags,
@@ -24,7 +24,7 @@
 
 [backends.timeshare]
 url = "http://127.0.0.1:8100/v1"
-token_env = "SLOPBOORU_TOKEN"   # or token = "...", or token_file = "..."
+token_env = "LLMBOORU_TOKEN"   # or token = "...", or token_file = "..."
 # cacert = "timeshare.crt"      # a self-signed server's certificate
 mode = "batch"                  # batch: the Batch API; requests: one request each
 batch_bytes = "190MB"           # the largest input file (OpenAI's limit is 200 MB)
@@ -46,7 +46,7 @@ max_pixels = 0                  # the tagger resizes to 1008 itself
 # The schema's keys are sorted, and that matters: with "description" before
 # "confidence", gemma degenerates into ", " strings (tested on the card,
 # 2026-11-08); with "confidence" first it answers properly. Keep them sorted
-# (slopbooru sends them sorted whatever the order here).
+# (llmbooru sends them sorted whatever the order here).
 [models.qwen]
 backend = "timeshare"
 kind = "fields"

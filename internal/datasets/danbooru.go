@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"slopbooru/internal/store"
+	"llmbooru/internal/store"
 )
 
 // DanbooruProvenance is the provenance of every danbooru2026_to_db row.

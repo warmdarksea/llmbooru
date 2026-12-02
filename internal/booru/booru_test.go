@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"slopbooru/internal/index"
-	"slopbooru/test/fixture"
+	"llmbooru/internal/index"
+	"llmbooru/test/fixture"
 )
 
 func TestPyfloat(t *testing.T) {

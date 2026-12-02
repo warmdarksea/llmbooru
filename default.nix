@@ -1,14 +1,14 @@
-# slopbooru, for nix: the booru, and the fleet of models it asks.
+# llmbooru, for nix: the booru, and the fleet of models it asks.
 #
-#   nix-build -A slopbooru          # the booru, this machine's binary
-#   nix-build -A release            # the booru for linux + windows, amd64 + arm64, SHA256SUMS
+#   nix-build -A llmbooru           # the booru, this machine's binary
+#   nix-build -A release            # linux-amd64 + windows-amd64 zips (binary + classify.toml), SHA256SUMS
 #   nix-build -A tests              # unit tests, the booru's linux and windows (wine) end-to-end checks
 #   nix-build -A fleet.timeshare-toml   # the models, as a gpu-timeshare config (nix-only: cuda wheels)
 #   nix-shell                       # go, gopls, wine, sqlite
 #
 # The booru is static Go with cgo off: no libc, no libsqlite3, nothing from
 # the host, so the windows and arm64 binaries are cross-compiled from here.
-# `slopbooru classify` asks any OpenAI-compatible server (gpu-timeshare
+# `llmbooru classify` asks any OpenAI-compatible server (gpu-timeshare
 # with the fleet, or a hosted API); the fleet is nix-only (fleet/).
 {
   system ? builtins.currentSystem,
@@ -43,7 +43,7 @@ let
   # target below builds from it offline
   vendor =
     (pkgs.buildGoModule {
-      pname = "slopbooru";
+      pname = "llmbooru";
       inherit version src vendorHash;
     }).goModules;
 
@@ -60,7 +60,7 @@ let
     {
       goos,
       goarch,
-      brand ? "slopbooru",
+      brand ? "llmbooru",
       name ? brand,
     }:
     let
@@ -75,8 +75,8 @@ let
         runHook preBuild
         ${goEnv}
         GOOS=${goos} GOARCH=${goarch} go build \
-          -ldflags "-s -w -buildid= -X slopbooru/internal/cli.Version=${version} -X slopbooru/internal/cli.Brand=${brand}" \
-          -o $out/bin/${exe} ./cmd/slopbooru
+          -ldflags "-s -w -buildid= -X llmbooru/internal/cli.Version=${version} -X llmbooru/internal/cli.Brand=${brand}" \
+          -o $out/bin/${exe} ./cmd/llmbooru
         runHook postBuild
       '';
       dontInstall = true;
@@ -106,13 +106,13 @@ let
   };
 
   # the end-to-end tester, for this machine
-  slopcheck = pkgs.stdenvNoCC.mkDerivation {
-    pname = "slopcheck";
+  llmcheck = pkgs.stdenvNoCC.mkDerivation {
+    pname = "llmcheck";
     inherit version src;
     nativeBuildInputs = [ pkgs.go ];
     buildPhase = ''
       ${goEnv}
-      go build -o $out/bin/slopcheck ./test/slopcheck
+      go build -o $out/bin/llmcheck ./test/llmcheck
     '';
     dontInstall = true;
     dontFixup = true;
@@ -120,7 +120,7 @@ let
 
   check =
     name: script:
-    pkgs.runCommand "slopbooru-test-${name}" { nativeBuildInputs = [ slopcheck ]; } ''
+    pkgs.runCommand "llmbooru-test-${name}" { nativeBuildInputs = [ llmcheck ]; } ''
       export HOME=$TMPDIR
       ${script}
       touch $out
@@ -128,7 +128,7 @@ let
 
   tests = lib.filterAttrs (_: v: v != null) {
     unit = pkgs.stdenvNoCC.mkDerivation {
-      name = "slopbooru-test-unit";
+      name = "llmbooru-test-unit";
       inherit src;
       nativeBuildInputs = [ pkgs.go ];
       buildPhase = ''
@@ -142,11 +142,11 @@ let
 
     # the static binary, really static: no interpreter, no needed libraries
     static = check "static" ''
-      ${pkgs.file}/bin/file ${targets.linux-amd64}/bin/slopbooru | tee /dev/stderr | grep -q 'statically linked'
-      ! ${pkgs.binutils-unwrapped}/bin/readelf -d ${targets.linux-amd64}/bin/slopbooru | grep -q NEEDED
+      ${pkgs.file}/bin/file ${targets.linux-amd64}/bin/llmbooru | tee /dev/stderr | grep -q 'statically linked'
+      ! ${pkgs.binutils-unwrapped}/bin/readelf -d ${targets.linux-amd64}/bin/llmbooru | grep -q NEEDED
     '';
 
-    linux = check "linux" "slopcheck -bin ${native}/bin/slopbooru";
+    linux = check "linux" "llmcheck -bin ${native}/bin/llmbooru";
 
     # the windows exe under wine: paths go in as Z:\..., and everything
     # the linux check asserts must hold there too
@@ -156,21 +156,33 @@ let
           export WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe=d"
           export PATH=${pkgs.wineWow64Packages.stable}/bin:$PATH
           wineboot -i >/dev/null 2>&1 || true
-          slopcheck -bin ${targets.windows-amd64}/bin/slopbooru.exe -wrap wine -winpaths
+          llmcheck -bin ${targets.windows-amd64}/bin/llmbooru.exe -wrap wine -winpaths
           wineserver -k || true
         ''
       else
         null;
   };
 
-  release = pkgs.runCommand "slopbooru-${version}" { } ''
+  # what a release ships: per target, a zip of one directory holding the
+  # static binary and classify.toml (the built-in config, to edit and pass
+  # as --config), and SHA256SUMS over the zips. Fixed timestamps and no
+  # extra attributes, so the same source makes the same zips.
+  releaseTargets = { inherit (targets) linux-amd64 windows-amd64; };
+  release = pkgs.runCommand "llmbooru-${version}" { nativeBuildInputs = [ pkgs.zip ]; } ''
     mkdir -p $out
     ${lib.concatStrings (
       lib.mapAttrsToList (target: drv: ''
-        cp ${drv}/bin/${drv.exe} $out/slopbooru-${version}-${target}${lib.optionalString (lib.hasPrefix "windows" target) ".exe"}
-      '') targets
+        dir=llmbooru-${version}-${target}
+        mkdir $dir
+        cp ${drv}/bin/${drv.exe} $dir/${drv.exe}
+        cp ${./internal/classify/classify.toml} $dir/classify.toml
+        chmod 755 $dir/${drv.exe}
+        chmod 644 $dir/classify.toml
+        touch -d @315532800 $dir $dir/*
+        zip -X -D -9 $out/$dir.zip $dir/${drv.exe} $dir/classify.toml
+      '') releaseTargets
     )}
-    cd $out && ${pkgs.coreutils}/bin/sha256sum * > SHA256SUMS
+    cd $out && sha256sum *.zip > SHA256SUMS
   '';
 in
 # linux-amd64, linux-arm64, windows-amd64, windows-arm64: one binary each
@@ -180,14 +192,14 @@ targets
     build
     fleet
     release
-    slopcheck
+    llmcheck
     vendor
     version
     ;
-  slopbooru = native;
+  llmbooru = native;
   inherit (fleet) vllm-env lock-engine;
   tests = tests // {
-    all = pkgs.linkFarm "slopbooru-tests" (lib.mapAttrs (_: t: t) tests);
+    all = pkgs.linkFarm "llmbooru-tests" (lib.mapAttrs (_: t: t) tests);
   };
   shell = pkgs.mkShell {
     packages = [

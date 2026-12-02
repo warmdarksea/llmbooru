@@ -20,7 +20,7 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
-	"slopbooru/internal/store"
+	"llmbooru/internal/store"
 )
 
 // mime by decoder name, as Pillow's Image.MIME names them

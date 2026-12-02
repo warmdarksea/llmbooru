@@ -1,7 +1,7 @@
-// slopcheck: an end-to-end test of a slopbooru binary, from the outside.
+// llmcheck: an end-to-end test of an llmbooru binary, from the outside.
 //
-//	slopcheck -bin ./slopbooru
-//	slopcheck -bin ./slopbooru.exe -wrap wine -winpaths
+//	llmcheck -bin ./llmbooru
+//	llmcheck -bin ./llmbooru.exe -wrap wine -winpaths
 //
 // It builds the fixture, lays the pictures out somewhere else under other
 // names (so they can only be found by content), starts the binary, and
@@ -35,7 +35,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"slopbooru/test/fixture"
+	"llmbooru/test/fixture"
 )
 
 var (
@@ -54,11 +54,11 @@ func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "FAIL: "+format+"\n", a...)
 }
 
-func say(format string, a ...any) { fmt.Fprintf(os.Stderr, "slopcheck: "+format+"\n", a...) }
+func say(format string, a ...any) { fmt.Fprintf(os.Stderr, "llmcheck: "+format+"\n", a...) }
 
 func must(err error) {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "slopcheck:", err)
+		fmt.Fprintln(os.Stderr, "llmcheck:", err)
 		os.Exit(2)
 	}
 }
@@ -161,7 +161,7 @@ func main() {
 	dir := *work
 	if dir == "" {
 		var err error
-		dir, err = os.MkdirTemp("", "slopcheck-")
+		dir, err = os.MkdirTemp("", "llmcheck-")
 		must(err)
 		if !*keep {
 			defer os.RemoveAll(dir)
@@ -524,11 +524,11 @@ func checkEdit(fx *fixture.Fixture, pics, dir string, port int) {
 	}
 	tagForm := func(v string) url.Values { return url.Values{"field": {"tag"}, "value": {v}} }
 
-	if code := post("/image/2/add", tagForm("from slopcheck"), false); code != 403 {
+	if code := post("/image/2/add", tagForm("from llmcheck"), false); code != 403 {
 		fail("edit without an Origin: %d, want 403", code)
 	}
-	if code := post("/image/2/add", tagForm("from slopcheck"), true); code != 303 ||
-		!bytes.Contains(get(s.base, "/image/2").body, []byte(`/value/tag/from_slopcheck">`)) {
+	if code := post("/image/2/add", tagForm("from llmcheck"), true); code != 303 ||
+		!bytes.Contains(get(s.base, "/image/2").body, []byte(`/value/tag/from_llmcheck">`)) {
 		fail("--edit add: %d, or the tag is not on the page", code)
 	}
 	if code := post("/image/2/remove", tagForm(tag), true); code != 303 ||
@@ -549,7 +549,7 @@ func checkEdit(fx *fixture.Fixture, pics, dir string, port int) {
 	must(png.Encode(&data, im))
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	fw, _ := mw.CreateFormFile("files", "uploaded by slopcheck.png")
+	fw, _ := mw.CreateFormFile("files", "uploaded by llmcheck.png")
 	fw.Write(data.Bytes())
 	mw.Close()
 	req, _ := http.NewRequest("POST", s.base+"/upload", &body)
@@ -559,7 +559,7 @@ func checkEdit(fx *fixture.Fixture, pics, dir string, port int) {
 		fail("--edit upload: %d %q", code, loc)
 		return
 	}
-	saved := filepath.Join(pics, "uploaded by slopcheck.png")
+	saved := filepath.Join(pics, "uploaded by llmcheck.png")
 	if b, err := os.ReadFile(saved); err != nil || !bytes.Equal(b, data.Bytes()) {
 		fail("upload not saved as %s: %v", saved, err)
 	}

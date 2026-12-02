@@ -1,24 +1,25 @@
-# slopbooru
+# llmbooru
 
-One Go module (`module slopbooru`), one binary, two jobs:
+One Go module (`module llmbooru`), one binary, two jobs:
 
-- `slopbooru [serve]`: the booru, a browser over the recognition sqlite db
+- `llmbooru [serve]`: the booru, a browser over the recognition sqlite db
   (`internal/booru`).
-- `slopbooru classify`: asks models about pictures through any
+- `llmbooru classify`: asks models about pictures through any
   OpenAI-compatible server and writes the answers into that db
   (`internal/classify`, classify.toml built in).
 
-Layout: `cmd/slopbooru` only picks one of the two. `internal/index` finds
+Layout: `cmd/llmbooru` only picks one of the two. `internal/index` finds
 pictures by content (both jobs use it), `internal/sqliteuri` opens dbs on
 any OS, `internal/cli` is the brand,
-version and log lines (`-X slopbooru/internal/cli.Brand=...`), the rest
+version and log lines (`-X llmbooru/internal/cli.Brand=...`), the rest
 of `internal/` is classify's helpers (store writer, reply parsers,
-images). `test/` is the end-to-end tester (`test/slopcheck`) and the
+images). `test/` is the end-to-end tester (`test/llmcheck`) and the
 fixture it and the booru's tests share. Unit tests sit beside their
 package, as Go wants. Nothing but docs and nix files in the root.
 
-Static Go, cgo off, released as plain binaries for linux/windows on
-amd64/arm64 (`nix-build -A release`). Both jobs run everywhere: classify is
+Static Go, cgo off, released as zips (binary + classify.toml) for
+linux/windows amd64 (`nix-build -A release`, the build workflow; arm64
+targets still build). Both jobs run everywhere: classify is
 an HTTP client.
 
 `fleet/` is the models the built-in classify.toml names, as gpu-timeshare
@@ -69,7 +70,7 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
 - **The schema exists twice here** (`test/fixture/schema*.sql` for the
   booru's tests, `internal/store/schema*.sql` for the writer). Change them
   together. llm-qwen's `src/py-pipeline/schema*.sql` is the old layout now:
-  its Python writer and booru can't read a slopbooru db any more.
+  its Python writer and booru can't read an llmbooru db any more.
 - **The layout is for billions of rows** (the user's call, 2026-11-09,
   before converting the Hydrus PTR): values are interned (`vals`: each
   field/key/value once; `said`: integer rows, `WITHOUT ROWID`, clustered by
@@ -85,7 +86,7 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
   input, each resumable (a batch and its progress mark commit together).
   Hydrus values keep Hydrus's tag ids as `vals.id` (no string map per
   shard; `Shard.alias` for two ids that spell one value). `merge_db`
-  (`internal/merge`) copies a picture's rows from any slopbooru db or
+  (`internal/merge`) copies a picture's rows from any llmbooru db or
   shard directory, matched by sha256 or md5.
 - classify's own tables (`classify_*`) sit beside the store's in the same
   db; the booru reads none of them. **No model reply is kept** (the
@@ -94,7 +95,7 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
   `classify_done` (image_id, question sha, context sha, as bytes) only
   marks what's answered, so a re-run skips it; re-reading answers after a
   parser fix is deleting the markers and running again. A db that still
-  has `classify_answers`/`classify_failures` (older slopbooru) is refused
+  has `classify_answers`/`classify_failures` (older versions) is refused
   (`errKeptReplies`); it is converted by a script outside the repo.
 - The question is the model's whole config entry (plus the backend url):
   changing any of it asks again, and the store keeps the new rows beside
@@ -121,8 +122,8 @@ Check `nix eval --raw -f . vllm-env.outPath` (bkhbyhhz...-vllm-env) and
 
 `go test ./...` (classify against a fake OpenAI backend in both modes; no
 GPU), `nix-build -A tests.all` (unit, static, linux and windows-under-wine
-slopcheck). slopcheck crawls ~600 pages of each fixture db: every page must
+llmcheck). llmcheck crawls ~600 pages of each fixture db: every page must
 render whole with its sidebar.
 
 On the real card: `gpu-timeshare serve --config $(nix-build -A fleet.timeshare-toml)`
-(gpu-timeshare, with the whole GPU), then `slopbooru classify` against it.
+(gpu-timeshare, with the whole GPU), then `llmbooru classify` against it.

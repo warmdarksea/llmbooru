@@ -1,5 +1,5 @@
-// Package merge copies what other slopbooru dbs say about a db's pictures
-// into it (`slopbooru merge_db`): a dataset converted by
+// Package merge copies what other llmbooru dbs say about a db's pictures
+// into it (`llmbooru merge_db`): a dataset converted by
 // danbooru2026_to_db or hydrus_to_db, another corpus's results, anything
 // with the store's schema.
 //
@@ -28,8 +28,8 @@ import (
 	"sync"
 	"time"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/store"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/store"
 )
 
 // Picture is one image in the db.
@@ -199,7 +199,7 @@ func openSource(path string) (*source, error) {
 		s.dbs = append(s.dbs, db)
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM images WHERE hash IS NULL LIMIT 1)`).Scan(&n); err != nil {
-			return nil, fmt.Errorf("%s: not a slopbooru db: %w", f, err)
+			return nil, fmt.Errorf("%s: not an llmbooru db: %w", f, err)
 		}
 		s.needsMD5 = s.needsMD5 || n > 0
 		provs, err := readProvenances(db)

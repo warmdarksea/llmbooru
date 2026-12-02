@@ -7,8 +7,8 @@ package booru
 import (
 	_ "embed"
 	"fmt"
+	"llmbooru/internal/cli"
 	"math"
-	"slopbooru/internal/cli"
 	"sort"
 	"strings"
 )

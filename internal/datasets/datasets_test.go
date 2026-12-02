@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"slopbooru/internal/merge"
-	"slopbooru/internal/store"
+	"llmbooru/internal/merge"
+	"llmbooru/internal/store"
 )
 
 // a dump like Danbooru's: one JSON array, one post per line
@@ -130,7 +130,7 @@ func TestDanbooruShardsAndResume(t *testing.T) {
 // a Hydrus client db directory with the real schema, and these tags on the
 // file with sha256 sha: "blue sky" (sibling of "blue_sky_(bad)"),
 // character:"hakurei reimu" (whose parent is series:"touhou"), creator:x,
-// person:"some one" (a namespace slopbooru has no field for)
+// person:"some one" (a namespace llmbooru has no field for)
 func writeHydrus(t *testing.T, dir, sha string) {
 	t.Helper()
 	exec := func(file string, stmts ...string) {

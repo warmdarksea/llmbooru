@@ -1,7 +1,7 @@
-// Package datasets converts tag datasets into slopbooru dbs: Danbooru's
+// Package datasets converts tag datasets into llmbooru dbs: Danbooru's
 // metadata dump (danbooru2026_to_db) and a Hydrus client's tag repository
 // (hydrus_to_db). The output is a directory of shards (store.Shard), one
-// per core, written at the same time; `slopbooru merge_db` reads it.
+// per core, written at the same time; `llmbooru merge_db` reads it.
 //
 // Every value is a row at confidence 1.0, under one provenance per dataset.
 // A conversion can be killed and restarted: each shard resumes after its
@@ -17,8 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/store"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/store"
 )
 
 var batch = 20000 // pictures per transaction (a var: the tests make it small)

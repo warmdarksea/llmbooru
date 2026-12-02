@@ -13,8 +13,8 @@ import (
 	"regexp"
 	"strings"
 
-	"slopbooru/internal/grounding"
-	"slopbooru/internal/pyjson"
+	"llmbooru/internal/grounding"
+	"llmbooru/internal/pyjson"
 )
 
 // Contribution is one model's answer about one image.

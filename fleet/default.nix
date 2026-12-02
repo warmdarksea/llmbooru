@@ -1,4 +1,4 @@
-# The fleet: the models slopbooru asks about pictures, as gpu-timeshare
+# The fleet: the models llmbooru asks about pictures, as gpu-timeshare
 # models. Nix-only: the engine is a virtualenv of ~200 cuda wheels that
 # only nix keeps reproducible.
 #
@@ -8,7 +8,7 @@
 #
 # Everything about *serving* a model lives here: weights, engine, vllm's
 # settings, its share of the card. Everything about *asking* it (prompt,
-# schema, sampling, downscaling) is slopbooru's (classify.toml).
+# schema, sampling, downscaling) is llmbooru's (classify.toml).
 { pkgs, fetchHuggingFace }:
 let
   inherit (pkgs) lib;

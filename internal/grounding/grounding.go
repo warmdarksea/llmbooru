@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"slopbooru/internal/pyjson"
+	"llmbooru/internal/pyjson"
 )
 
 var (

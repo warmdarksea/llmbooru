@@ -24,8 +24,8 @@ import (
 	"sync"
 	"time"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/sqliteuri"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/sqliteuri"
 
 	_ "modernc.org/sqlite" // the driver, for the hash cache
 )

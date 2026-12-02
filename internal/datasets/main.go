@@ -4,10 +4,10 @@ import (
 	"flag"
 	"runtime"
 
-	"slopbooru/internal/cli"
+	"llmbooru/internal/cli"
 )
 
-// DanbooruMain is `slopbooru danbooru2026_to_db`.
+// DanbooruMain is `llmbooru danbooru2026_to_db`.
 func DanbooruMain(args []string) {
 	fs := flag.NewFlagSet(cli.Brand+" danbooru2026_to_db", flag.ExitOnError)
 	src := fs.String("json", "", "the Danbooru metadata dump: one JSON array, one post per line (required)")
@@ -27,7 +27,7 @@ func DanbooruMain(args []string) {
 	cli.Logf("%s: done", *name)
 }
 
-// HydrusMain is `slopbooru hydrus_to_db`.
+// HydrusMain is `llmbooru hydrus_to_db`.
 func HydrusMain(args []string) {
 	fs := flag.NewFlagSet(cli.Brand+" hydrus_to_db", flag.ExitOnError)
 	dir := fs.String("hydrus", "", "the Hydrus client's db directory: client.db, client.master.db, client.mappings.db, client.caches.db (required)")

@@ -22,9 +22,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"slopbooru/internal/grounding"
-	"slopbooru/internal/model"
-	"slopbooru/internal/pyjson"
+	"llmbooru/internal/grounding"
+	"llmbooru/internal/model"
+	"llmbooru/internal/pyjson"
 )
 
 //go:embed schema.sql

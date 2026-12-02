@@ -1,6 +1,6 @@
 > slop alert: llm-generated prose follows. sorry. -norn
 
-# slopbooru
+# llmbooru
 
 A small booru for browsing what a fleet of image models said about a
 folder of pictures: tags, characters, ratings, descriptions, text read out
@@ -10,7 +10,7 @@ how confident that model was.
 It's one program with nothing to install. Download the file for your
 system, point it at a results database and the folder of pictures, and
 open it in your browser. It can also ask the models itself
-(`slopbooru classify`), through any server that speaks the OpenAI API.
+(`llmbooru classify`), through any server that speaks the OpenAI API.
 
 ![The listing: facets on the left, thumbnails on the right](docs/listing.jpg)
 
@@ -33,24 +33,26 @@ in this repository said about them.</sub>
 
 ## Getting it
 
-There's one file per system, with nothing else needed:
+There's one zip per system, with nothing else needed:
 
 | system | file |
 |---|---|
-| Windows 10 or 11, most PCs | `slopbooru-VERSION-windows-amd64.exe` |
-| Windows on ARM | `slopbooru-VERSION-windows-arm64.exe` |
-| Linux, most PCs | `slopbooru-VERSION-linux-amd64` |
-| Linux on ARM (Raspberry Pi 4/5, ARM servers) | `slopbooru-VERSION-linux-arm64` |
+| Windows 10 or 11, most PCs | `llmbooru-VERSION-windows-amd64.zip` |
+| Linux, most PCs | `llmbooru-VERSION-linux-amd64.zip` |
 
 You can download them from the
-[Releases](https://github.com/warmdarksea/slopbooru/releases) page. The
-Linux files run on any distribution, since they don't use the system's C
-library. `SHA256SUMS` next to them lets you check a download.
+[Releases](https://github.com/warmdarksea/llmbooru/releases) page. Each
+zip holds one folder with the program (`llmbooru.exe` or `llmbooru`) and
+`classify.toml`, the config `llmbooru classify` uses (see
+[Classifying](#classifying)). The Linux program runs on any distribution,
+since it doesn't use the system's C library. `SHA256SUMS` next to the zips
+lets you check a download. For ARM, build it yourself (see
+[Building](#building)).
 
 You also need two things:
 
 - **a results database** (`results.db`), the file the models' answers are
-  stored in. `slopbooru classify` makes one (see [Classifying](#classifying)),
+  stored in. `llmbooru classify` makes one (see [Classifying](#classifying)),
   or someone gives you theirs;
 - **the folder of pictures** it describes. The folder doesn't need to be
   laid out or named the way it was on the machine that made the database,
@@ -58,15 +60,16 @@ You also need two things:
 
 ## Running it on Windows
 
-1. Put `slopbooru-...-windows-amd64.exe` somewhere convenient, for example
-   in the same folder as `results.db`. You can rename it to `slopbooru.exe`.
+1. Unzip `llmbooru-...-windows-amd64.zip` somewhere convenient (right-click
+   it, **Extract All...**). You can move `llmbooru.exe` next to
+   `results.db`, or leave it where it is.
 2. Open a terminal in that folder: in Explorer, right-click an empty part of
    the folder and choose **Open in Terminal** (or type `powershell` in the
    address bar and press Enter).
 3. Run it, giving it the database and the picture folder:
 
    ```powershell
-   .\slopbooru.exe --db results.db --images "C:\Users\you\Pictures\art"
+   .\llmbooru.exe --db results.db --images "C:\Users\you\Pictures\art"
    ```
 
 4. Open <http://127.0.0.1:8800> in your browser. Press **Ctrl+C** in the
@@ -81,8 +84,8 @@ database is.
 ## Running it on Linux
 
 ```sh
-chmod +x slopbooru-*-linux-amd64
-./slopbooru-*-linux-amd64 --db results.db --images ~/Pictures/art
+unzip llmbooru-*-linux-amd64.zip
+./llmbooru-*-linux-amd64/llmbooru --db results.db --images ~/Pictures/art
 ```
 
 Then open <http://127.0.0.1:8800>.
@@ -222,7 +225,7 @@ must be writable.
 ## Classifying
 
 ```
-slopbooru classify --images PICTURES_DIR [--db results.db] [--config classify.toml] [--models a,b]
+llmbooru classify --images PICTURES_DIR [--db results.db] [--config classify.toml] [--models a,b]
 ```
 
 This asks each configured model about every picture in the folder and
@@ -239,7 +242,8 @@ for anime-ish pictures:
 - an OCR model;
 - a safety model.
 
-`slopbooru classify --print-config` prints it. A `--config` file of your
+`llmbooru classify --print-config` prints it, and the release zips carry a
+copy (pass `--config classify.toml` after editing it). A `--config` file of your
 own is read on top: an entry with the same name replaces the built-in one,
 and `enabled = false` drops a model. A model's entry holds:
 - its prompt, and optionally a system prompt;
@@ -257,7 +261,7 @@ and `enabled = false` drops a model. A model's entry holds:
 ```toml
 [backends.timeshare]
 url = "https://library:8100/v1"
-token_env = "SLOPBOORU_TOKEN"     # or token = "...", token_file = "..."
+token_env = "LLMBOORU_TOKEN"     # or token = "...", token_file = "..."
 cacert = "timeshare.crt"          # a self-signed server's certificate
 mode = "batch"                    # the Batch API; "requests" for one request per picture
 ```
@@ -301,18 +305,18 @@ go into your database beside the models' answers:
   (the "quicksync" download, extracted): billions of tags on 185 million
   files. Hydrus knows a picture by its **sha256**.
 
-First convert each set once, into a slopbooru database of its own:
+First convert each set once, into an llmbooru database of its own:
 
 ```
-slopbooru danbooru2026_to_db --json danbooru2026-metadata.json --out danbooru2026/
-slopbooru hydrus_to_db --hydrus hydrus/db --out hydrus-ptr/
+llmbooru danbooru2026_to_db --json danbooru2026-metadata.json --out danbooru2026/
+llmbooru hydrus_to_db --hydrus hydrus/db --out hydrus-ptr/
 ```
 
 Then copy what they say about your pictures into yours, as often as you
 like:
 
 ```
-slopbooru merge_db [--images PICTURES_DIR] results.db danbooru2026/ hydrus-ptr/
+llmbooru merge_db [--images PICTURES_DIR] results.db danbooru2026/ hydrus-ptr/
 ```
 
 - The converters use every core: each writes its own part of the set to
@@ -352,7 +356,7 @@ reproducible. It contains:
 
 ```
 nix-build -A fleet.timeshare-toml     # a timeshare.toml running every model as a child process
-gpu-timeshare serve --config result   # then: slopbooru classify ...
+gpu-timeshare serve --config result   # then: llmbooru classify ...
 ```
 
 On NixOS, nornpkgs runs gpu-timeshare as a service with these models,
@@ -366,8 +370,8 @@ everything about *asking* it lives in `classify.toml`.
 With nix:
 
 ```
-nix-build -A slopbooru       # this machine
-nix-build -A release         # all four binaries + SHA256SUMS
+nix-build -A llmbooru        # this machine
+nix-build -A release         # the linux-amd64 and windows-amd64 zips + SHA256SUMS
 nix-build -A tests.all       # every test, the windows one under wine
 nix-shell                    # go, gopls, sqlite, wine
 ```
@@ -375,14 +379,15 @@ nix-shell                    # go, gopls, sqlite, wine
 Without nix: Go 1.26+, then
 
 ```
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" ./cmd/slopbooru
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" ./cmd/slopbooru
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" ./cmd/llmbooru
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" ./cmd/llmbooru
 ```
 
 On GitHub, both workflows are started by hand, from the **Actions** tab:
 - **test** runs every test;
-- **build** runs the tests, then uploads the four binaries as the run's
-  artifact. Given a tag, it also publishes them as a release.
+- **build** runs the tests, then uploads the two zips (binary +
+  `classify.toml`) and `SHA256SUMS` as the run's artifact. Given a tag,
+  it also publishes them as a release.
 
 ## Tests
 
@@ -393,7 +398,7 @@ On GitHub, both workflows are started by hand, from the **Actions** tab:
     resuming, reparse, a safety model reading a description,
     downscaling, failures;
   - the reply parsers and the database writer.
-- `go run ./test/slopcheck -bin ./slopbooru` runs end to end against a
+- `go run ./test/llmcheck -bin ./llmbooru` runs end to end against a
   real binary:
   - it builds a fixture database and pictures, then moves and renames
     the pictures;

@@ -475,6 +475,20 @@ func TestClassifyConfig(t *testing.T) {
 		t.Error("gemma's schema doesn't put confidence before description")
 	}
 	dir := t.TempDir()
+	// the built-in file, read again as a --config (the release zips ship it
+	// for editing): nested params tables included, it is accepted, and
+	// asks the very same questions
+	own := filepath.Join(dir, "classify.toml")
+	os.WriteFile(own, []byte(defaultClassify), 0o644)
+	again, err := readClassify(own)
+	if err != nil {
+		t.Fatalf("the built-in config as --config: %v", err)
+	}
+	for name, m := range c.Models {
+		if again.Models[name] == nil || again.Models[name].qhash != m.qhash {
+			t.Errorf("%s: asked differently when the built-in config is passed as --config", name)
+		}
+	}
 	for want, s := range map[string]string{
 		"unknown setting":   "[models.x]\nbackend = \"timeshare\"\nkind = \"caption\"\nprompto = \"x\"\n",
 		"kind":              "[models.x]\nbackend = \"timeshare\"\nkind = \"poetry\"\n",
@@ -567,7 +581,7 @@ func TestClassifyMaxTokens(t *testing.T) {
 }
 
 // A db from before replies stopped being kept is refused, untouched: it is
-// converted outside slopbooru.
+// converted outside llmbooru.
 func TestClassifyKeptReplies(t *testing.T) {
 	_, srv := newFakeAPI(t)
 	defer srv.Close()

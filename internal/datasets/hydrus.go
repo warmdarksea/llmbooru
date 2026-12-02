@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"slopbooru/internal/cli"
-	"slopbooru/internal/store"
+	"llmbooru/internal/cli"
+	"llmbooru/internal/store"
 )
 
 // Hydrus keeps a client's tags in three sqlite files (client.master.db:
@@ -27,7 +27,7 @@ func HydrusProvenance(name, service string) store.Provenance {
 			"siblings": true, "parents": true}}
 }
 
-// Hydrus namespaces, as slopbooru's fields; any other namespace stays in
+// Hydrus namespaces, as llmbooru's fields; any other namespace stays in
 // the value of a tag ("person:...", "medium:...").
 var namespaceFields = map[string]string{"": "tag", "character": "subject", "series": "source",
 	"creator": "artist", "meta": "meta", "rating": "rating"}
@@ -79,7 +79,7 @@ func hydrusService(dir, name string) (int, string, error) {
 // shared by the shards: tens of millions of tags, a few GB.
 type tagTable struct {
 	field []uint8  // index into fieldNames
-	value []string // slopbooru's spelling: spaces as underscores
+	value []string // llmbooru's spelling: spaces as underscores
 	ideal map[int32]int32
 	anc   map[int32][]int32
 }
